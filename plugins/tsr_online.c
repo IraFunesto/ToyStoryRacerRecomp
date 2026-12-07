@@ -608,6 +608,7 @@ static void peer_drop(int i, const char* why) {
 
 static const char* handle_message(Peer* p, uint32_t type, const uint8_t* body, uint32_t len);
 static int main_menu_shown(void);
+static int charsel_shown(void);
 
 /* host: take the players who come, until the start */
 static void host_wait(void) {
@@ -642,6 +643,11 @@ static void host_wait(void) {
     const char* want = getenv("TSR_ONLINE_PLAYERS");
     const int wanted = want && want[0] ? atoi(want) : 0;
     if (wanted >= 2 && env_on("TSR_ONLINE_START_MENU") && !main_menu_shown()) return;   /* test: from the main menu */
+    /* Only from the main menu or the character select (where the players
+     * wait): the state saved at the start is then one every PC can go on
+     * from. Begun during a video (the intro, the demo's) all the PCs hung or
+     * the rollback could not go back. */
+    if (!main_menu_shown() && !charsel_shown()) return;
     if (s_start_req || (wanted >= 2 && s_npeers + 1 >= wanted) || (!wanted && s_npeers + 1 >= MAX_PLAYERS)) {
         s_start_req = 0;
         session_begin();
@@ -987,6 +993,8 @@ static int ui_lang(void) {
 }
 static const char* ui_text(int t) { return s_texts[ui_lang()][t]; }
 static int main_menu_shown(void) { return s_ui_frame - s_menu_seen < 8u; }
+static uint32_t s_charsel_ui = 0x80000000u;   /* s_ui_frame of the last character select frame */
+static int charsel_shown(void) { return s_ui_frame - s_charsel_ui < 8u; }
 
 /* join: connected, waiting for the host to start */
 static int waiting_host(void) { return s_role == ROLE_JOIN && s_state == ST_LOAD && !s_join_loading; }
@@ -1022,6 +1030,10 @@ static void open_join_window(void) {
 static uint16_t s_inject;
 static int s_inject_n;
 static int s_in_charsel;   /* the online menu took the game to the character select */
+/* The online menu was closed with a button: the game sees no buttons until
+ * all are released (Cross, BACK, was still held the next frame: the game took
+ * it as a new press, 1 PLAYER). */
+static int s_wait_release;
 static void press(uint16_t button) { s_inject = button; s_inject_n = 8; }
 
 /* Back from the character select the online menu went to (Triangle: back). */
@@ -1029,6 +1041,7 @@ static void back_to_menu(void) {
     if (s_in_charsel) press(BTN_TRIANGLE);
     s_in_charsel = 0;
     s_ui = UI_IDLE;
+    s_wait_release = 1;
 }
 
 /* The online menu's buttons; returns 1 when this PC's buttons are the menu's
@@ -1068,6 +1081,7 @@ static int ui_pads(PSXModPad pads[2]) {
             s_ui = UI_JOINING; press(BTN_CIRCLE); s_in_charsel = 1;
         } else if (pressed & (BTN_CROSS | BTN_TRIANGLE | BTN_SELECT)) {
             s_ui = UI_IDLE;
+            s_wait_release = 1;
         }
         break;
     case UI_HOSTING:
@@ -1082,6 +1096,10 @@ static int ui_pads(PSXModPad pads[2]) {
     case UI_NOTICE:
         if ((int32_t)(s_ui_frame - s_notice_until) >= 0 || (pressed & (BTN_CROSS | BTN_CIRCLE))) back_to_menu();
         break;
+    }
+    if (s_wait_release) {
+        if ((uint16_t)~now & (BTN_CROSS | BTN_CIRCLE | BTN_SQUARE | BTN_TRIANGLE | BTN_SELECT | BTN_START)) block = 1;
+        else s_wait_release = 0;
     }
     if (block) {
         pads[0].buttons = 0xFFFFu;
@@ -1116,21 +1134,23 @@ static uint32_t guest_text(const char* s) {
  * start of the next frame (0x800723A0), from a stack frame of our own --
  * never from inside the drawer's own call. */
 #define FRAME_START_FN 0x800723A0u
-typedef struct { char text[48]; int16_t x, y; } ExtraLine;
+typedef struct { char text[48]; int16_t x, y; uint32_t as_ra; } ExtraLine;
 static ExtraLine s_lines[2];
 static int s_nlines;
 static uint32_t s_line_a3, s_line_args[4];
 static uint32_t s_lines_frame;   /* s_ui_frame they were set in */
 
-static void queue_line(struct CPUState* cpu, const char* text, int x, int y) {
+static void queue_line_as(struct CPUState* cpu, const char* text, int x, int y, uint32_t as_ra) {
     if (s_nlines >= 2 || (s_state != ST_OFF && s_state != ST_WAIT && s_state != ST_DEAD && !waiting_host())) return;
     ExtraLine* l = &s_lines[s_nlines++];
     snprintf(l->text, sizeof l->text, "%s", text);
     l->x = (int16_t)x; l->y = (int16_t)y;
+    l->as_ra = as_ra;
     s_line_a3 = cpu->gpr[7];
     for (int i = 0; i < 4; i++) s_line_args[i] = psx_mod_read_word(cpu->gpr[29] + 16u + 4u * (uint32_t)i);
     s_lines_frame = s_ui_frame;
 }
+static void queue_line(struct CPUState* cpu, const char* text, int x, int y) { queue_line_as(cpu, text, x, y, 0u); }
 
 static void draw_lines(struct CPUState* cpu) {
     const int n = s_nlines;
@@ -1153,7 +1173,11 @@ static void draw_lines(struct CPUState* cpu) {
         cpu->gpr[31] = gpr[31];
         cpu->pc = 0;
         s_in_text = 1;
+        /* placed by the widescreen plugin as that part of the menu prompt
+         * (anchored to the screen edge with it) */
+        { extern uint32_t g_tsr_ui_ra_override; g_tsr_ui_ra_override = s_lines[k].as_ra; }
         psx_dispatch_call(cpu, TEXT_FN, gpr[31]);
+        { extern uint32_t g_tsr_ui_ra_override; g_tsr_ui_ra_override = 0; }
         s_in_text = 0;
         if (g_psx_call_bail || cpu->pc != 0) return;   /* the guest went elsewhere: let it */
         memcpy(cpu->gpr, gpr, sizeof gpr);
@@ -1161,20 +1185,94 @@ static void draw_lines(struct CPUState* cpu) {
     }
 }
 
+/* The battle levels' row of targets (the faces of the karts to catch): drawn
+ * by the HUD's faces routine 0x80038364 from the table at 0x800DCA70 (0x14
+ * bytes per kart, x and y halfwords first). Its line is y 207 (0xCF) on one
+ * player's screen and 128 (0x80, between the views) on the split screen, so
+ * online, each PC showing its own view full screen, it stayed in the middle.
+ * The routine draws it straight into the frame's packets (no point after it
+ * to move them), so here the rows' y move to the one-player line just for
+ * the routine and are put back when the next frame starts: the game's own
+ * values are the same on both PCs. */
+#define FACES_FN     0x80038364u
+#define FACES_TABLE  0x800DCA70u
+#define GAME_MODE    0x800A9DD4u   /* halfword, 7 in the battle levels */
+#define KART_COUNT   0x800A9E90u   /* byte */
+#define FACES_SHIFT_Y (0xCF - 0x80)   /* the one-player line less the split screen's */
+#define FACES_SHIFT  FACES_SHIFT_Y
+#define RACE_OVER    0x800A9CF2u   /* halfword, nonzero on the results (the faces' stair, the
+                                     * same on every screen: left where it is) */
+static int faces_online_battle(void) {
+    return tsr_online_local_view() >= 0 && (int16_t)psx_mod_read_half(GAME_MODE) == 7 &&
+           psx_mod_read_half(RACE_OVER) == 0u;
+}
+static int16_t s_faces_y[8];
+static int s_faces_n;
+static void faces_restore(void) {
+    for (int i = 0; i < s_faces_n; ++i) {
+        const uint32_t a = FACES_TABLE + 0x14u * (uint32_t)i + 2u;
+        if ((int16_t)psx_mod_read_half(a) == (int16_t)(s_faces_y[i] + FACES_SHIFT))
+            psx_mod_write_half(a, (uint16_t)s_faces_y[i]);
+    }
+    s_faces_n = 0;
+}
+static void faces_hook(struct CPUState* cpu, uint32_t address) {
+    (void)address;
+    if (cpu->pc != 0) return;
+    faces_restore();
+    if (!faces_online_battle()) return;
+    int n = (int)(int8_t)psx_mod_read_byte(KART_COUNT);
+    if (n > 8) n = 8;
+    for (int i = 0; i < n; ++i) {
+        const uint32_t a = FACES_TABLE + 0x14u * (uint32_t)i + 2u;
+        s_faces_y[i] = (int16_t)psx_mod_read_half(a);
+        if (s_faces_y[i] >= 0xA0) { s_faces_y[i] = -0x4000; continue; }   /* already moved (a rolled-back frame's) */
+        psx_mod_write_half(a, (uint16_t)(s_faces_y[i] + FACES_SHIFT));
+    }
+    s_faces_n = n < 0 ? 0 : n;
+}
+
 void tsr_online_humans_update(void);   /* players 3-4 (below) */
 static void online_frame_hook(struct CPUState* cpu, uint32_t address) {
     (void)address;
     if (cpu->pc != 0) return;
+    faces_restore();
     tsr_online_humans_update();
     draw_lines(cpu);
 }
 
 /* The text drawer's entry, before it runs. Returns 1 when the element is
  * not to be drawn (the drawer is then skipped). */
+/* The battle levels' markers over the other karts (the face of each one
+ * to catch, 0x8007A0xx): the text drawer is called at the kart's position
+ * projected by 0x80052D54 into the view being drawn (byte 0x800A9EC4: its
+ * centre from VIEW_TABLE), in the whole screen's environment, so the view
+ * moved full screen online (tsr_online_list_hook) left them where they were
+ * on the split screen: a row across the middle, the other view's too. Here
+ * this PC's view's markers move with it, the other view's are put off
+ * screen. Only the packets change (not read back, not in the checksum). */
+#define RA_KART_MARKER 0x8007A934u
+#define MARKER_VIEW    0x800A9EC4u
+#define VIEW_TABLE     0x800A97DCu
+static void kart_marker_place(struct CPUState* cpu) {
+    const int view = tsr_online_local_view();
+    if (view < 0) return;
+    const int drawn = (int)psx_mod_read_byte(MARKER_VIEW);
+    if (drawn != view) { cpu->gpr[6] = (uint32_t)-1024; return; }
+    const uint32_t mine = psx_mod_read_word(VIEW_TABLE + 4u * (uint32_t)view);
+    const uint32_t other = psx_mod_read_word(VIEW_TABLE + 4u * (uint32_t)(view ^ 1));
+    if ((mine >> 24) != 0x80u || (other >> 24) != 0x80u) return;
+    const int bottom = (int16_t)psx_mod_read_half(mine + 6u), o_bottom = (int16_t)psx_mod_read_half(other + 6u);
+    const int cy = (int16_t)psx_mod_read_half(mine + 10u);
+    const int screen_bottom = bottom > o_bottom ? bottom : o_bottom;
+    cpu->gpr[6] = (uint32_t)((int32_t)cpu->gpr[6] + (screen_bottom + 1) / 2 - cy);
+}
+
 static int online_text_entry(struct CPUState* cpu) {
     if (s_in_text) return 0;
     if (cpu->pc != 0) return 0;   /* the drawer resuming inside itself, not a new call */
     const uint32_t ra = cpu->gpr[31];
+    if (ra == RA_KART_MARKER) { kart_marker_place(cpu); return 0; }
     if (ra < RA_LBL_BOTTOM || ra > RA_GLY_LEFT) return 0;
     if (ra == RA_LBL_BOTTOM && cpu->gpr[4] == psx_mod_read_word(ROW_1PLAYER + 4u * (uint32_t)ui_lang()))
         s_menu_seen = s_ui_frame;
@@ -1220,7 +1318,7 @@ static int online_text_entry(struct CPUState* cpu) {
     switch (s_ui) {
     case UI_IDLE:
         /* the main menu as it is, one line more under it */
-        if (ra == RA_LBL_BOTTOM && !online) queue_line(cpu, ui_text(T_SELECT), x, y + 16);
+        if (ra == RA_LBL_BOTTOM && !online) queue_line_as(cpu, ui_text(T_SELECT), x, y + 16, RA_LBL_BOTTOM);
         return 0;
     case UI_MENU:   /* the online prompt in place of the main menu's */
         switch (ra) {
@@ -1794,6 +1892,7 @@ static void rb_test(unsigned since_race) {
     }
 }
 
+static int xp_view_kart(void);
 static int s_xp_fake4;   /* test (TSR_XP_FAKE4): this PC alone plays as a four-player session's player 1 */
 #define XP_PADS_ADDR 0x800AA0C4u
 static void online_pads(PSXModPad pads[2]) {
@@ -1838,7 +1937,7 @@ static void online_pads(PSXModPad pads[2]) {
                     fflush(stdout);
                 }
             } else {
-                if (s_calls - s_race_at > 500u) pads[0].buttons = (uint16_t)~BTN_CROSS;
+                if (s_calls - s_race_at > 500u && !env_on("TSR_XP_DRIVE")) pads[0].buttons = (uint16_t)~BTN_CROSS;
                 rb_test(s_calls - s_race_at);
                 {   /* test (TSR_DUMPAT="N,file"): the game's memory N calls into the race */
                     const char* e = getenv("TSR_DUMPAT");
@@ -1867,7 +1966,16 @@ static void online_pads(PSXModPad pads[2]) {
             else if (s_rec_tick[t % 64u] == t + 1u) { pads[0] = s_rec[t % 64u][0]; pads[1] = s_rec[t % 64u][1]; }
         }
         if (s_xp_fake4) {
-            if (psx_mod_read_half(XP_PADS_ADDR) != 0x4000u) psx_mod_write_half(XP_PADS_ADDR, 0x4000u);
+            /* test (TSR_XP_DRIVE): in the race this PC's pad drives kart 3,
+             * player 1 holds Cross */
+            static int s_drive = -1;
+            if (s_drive < 0) s_drive = env_on("TSR_XP_DRIVE");
+            uint16_t p3 = 0x4000u;
+            if (s_drive && xp_view_kart() >= 0) {
+                p3 = (uint16_t)~pads[0].buttons;
+                pads[0].buttons = (uint16_t)~BTN_CROSS;
+            }
+            if (psx_mod_read_half(XP_PADS_ADDR) != p3) psx_mod_write_half(XP_PADS_ADDR, p3);
             if (psx_mod_read_half(XP_PADS_ADDR + 2u) != 0x4000u) psx_mod_write_half(XP_PADS_ADDR + 2u, 0x4000u);
         }
     }
@@ -2174,13 +2282,48 @@ int tsr_online_local_view(void) {
 
 /* The two views' rectangles: pointers to x0, y0, x1, y1, centre x, centre y
  * (halfwords); 0-127 and 128-255 in PAL, 0-119 and 120-239 in NTSC. */
-#define VIEW_TABLE    0x800A97DCu
+
+/* This PC's view's rows (top, bottom), centre row and the screen's last row; -1 when
+ * not online in a split-screen race. */
+int tsr_online_view_band(int *top, int *bottom, int *screen_bottom, int *cy) {
+    const int view = tsr_online_local_view();
+    if (view < 0) return -1;
+    const uint32_t mine = psx_mod_read_word(VIEW_TABLE + 4u * (uint32_t)view);
+    const uint32_t other = psx_mod_read_word(VIEW_TABLE + 4u * (uint32_t)(view ^ 1));
+    if ((mine >> 24) != 0x80u || (other >> 24) != 0x80u) return -1;
+    *top = (int16_t)psx_mod_read_half(mine + 2u);
+    *bottom = (int16_t)psx_mod_read_half(mine + 6u);
+    const int o_bottom = (int16_t)psx_mod_read_half(other + 6u);
+    *screen_bottom = *bottom > o_bottom ? *bottom : o_bottom;
+    *cy = (int16_t)psx_mod_read_half(mine + 10u);
+    return view;
+}
+
+/* The list starting now only sets the environment (the flip's PutDrawEnv:
+ * drawing area, offset and the black fill that clears the frame before the
+ * game draws it)? Players 3-4 keep it: without the clear, where no scenery is
+ * drawn (windows, past the walls) the old frames stayed on the screen. */
+static int xp_env_only_list(void) {
+    uint32_t a = psx_mod_linked_list_address();
+    for (int p = 0; p < 4; ++p) {
+        const uint32_t tag = psx_mod_read_word(a);
+        const uint32_t n = tag >> 24;
+        for (uint32_t i = 1; i <= n; ++i) {
+            const uint32_t op = psx_mod_read_word(a + 4u * i) >> 24;
+            if (op >= 0x20u) { if (op <= 0x7Fu || op < 0xE1u || op > 0xE6u) return 0; }
+            else if (op != 0x02u && op != 0x00u && op != 0x01u) return 0;
+        }
+        if ((tag & 0x00FFFFFFu) == 0x00FFFFFFu) return 1;   /* the list's end */
+        a = 0x80000000u | (tag & 0x001FFFFFu);
+    }
+    return 0;
+}
 
 void tsr_online_list_hook(void) {
     if (env_on("TSR_MUTEALL")) psx_mod_set_list_mute(1);   /* test: the game's drawing skipped */
     { extern int psx_modrb_resimulating(void); if (psx_modrb_resimulating()) psx_mod_set_list_mute(1); }   /* replayed frames are not drawn */
     int view = tsr_online_local_view();
-    if (xp_view_kart() >= 0 && !s_xp_drawing) {   /* players 3-4: only the view drawn for them */
+    if (xp_view_kart() >= 0 && !s_xp_drawing && !xp_env_only_list()) {   /* players 3-4: only the view drawn for them */
         psx_mod_set_list_mute(1);
         return;
     }
@@ -2204,6 +2347,95 @@ void tsr_online_list_hook(void) {
      * moved to the screen's */
     psx_mod_set_hidden_area(o_top, o_bottom);
     psx_mod_set_area_remap(top, bottom, 0, screen_bottom, (screen_bottom + 1) / 2 - cy);
+}
+
+/* The Etch A Sketch (the track's map with the karts drawn on it): one per
+ * player of a two-player race, drawn by 0x800525B8(kart) from the HUD
+ * (0x8003B8B4, every player in turn, then 0x80034E04) in the whole screen's
+ * environment, so the other view's hidden area does not take it out: online
+ * each PC showed both. The routine also draws random numbers, so it runs on
+ * every PC; here the packets it added for the other player (the frame's
+ * packet buffer, from the primitive cursor; not read back by the game, not in
+ * the online checksum) are emptied: each tag keeps its link, length 0. The
+ * second player's own, drawn where it was on its half of the split screen
+ * (sliding in from the right edge, over the bar), is moved to where the
+ * first player's is: x 128 - a for the first, a + 383 for the second, a =
+ * (50 - kart+806) * 256 / 50; y from 0x800A958E (halfword per player). */
+#define SKETCH_FN      0x800525B8u
+#define SKETCH_NEXT_FN 0x80034E04u
+#define SKETCH_PRIM    0x800A9F4Cu
+static int s_sketch_kart = -1;
+static uint32_t s_sketch_start, s_sketch_kart_addr;
+
+/* moves every vertex of the GPU commands in one packet by (dx, dy) */
+static void sketch_move_packet(uint32_t p, uint32_t words, int dx, int dy) {
+    uint32_t i = 0;
+    #define SK_MOVE(k) do { if ((k) < words) { const uint32_t a = p + 4u * (k); const uint32_t w = psx_mod_read_word(a);         const int x = (int16_t)(w & 0xFFFFu) + dx, y = (int16_t)(w >> 16) + dy;         psx_mod_write_word(a, ((uint32_t)(uint16_t)y << 16) | (uint16_t)x); } } while (0)
+    while (i < words) {
+        const uint32_t op = psx_mod_read_word(p + 4u * i) >> 24;
+        if (op >= 0x20u && op < 0x40u) {          /* polygon */
+            const int gour = (op & 0x10u) != 0, quad = (op & 0x08u) != 0, tex = (op & 0x04u) != 0;
+            const uint32_t n = quad ? 4u : 3u, per = 1u + (tex ? 1u : 0u) + (gour ? 1u : 0u);
+            uint32_t k = i + 1u;
+            for (uint32_t v = 0; v < n; ++v) {
+                if (gour && v) k++;                   /* the vertex's colour */
+                SK_MOVE(k);
+                k += 1u + (tex ? 1u : 0u);
+            }
+            (void)per;
+            i = k;
+        } else if (op >= 0x40u && op < 0x60u) {   /* line */
+            const int gour = (op & 0x10u) != 0, poly = (op & 0x08u) != 0;
+            uint32_t k = i + 1u;
+            for (uint32_t v = 0; k < words; ++v) {
+                if (gour && v) {
+                    if (poly && (psx_mod_read_word(p + 4u * k) & 0xF000F000u) == 0x50005000u) break;
+                    k++;
+                }
+                if (poly && (psx_mod_read_word(p + 4u * k) & 0xF000F000u) == 0x50005000u) break;
+                SK_MOVE(k);
+                k++;
+                if (!poly && v == 1u) break;
+            }
+            i = k + (poly ? 1u : 0u);
+        } else if (op >= 0x60u && op < 0x80u) {   /* rectangle */
+            SK_MOVE(i + 1u);
+            i += 2u + ((op & 0x04u) ? 1u : 0u) + ((op & 0x18u) == 0u ? 1u : 0u);
+        } else {
+            i++;                                   /* environment: no vertex */
+        }
+    }
+    #undef SK_MOVE
+}
+static void sketch_flush(void) {
+    const int kart = s_sketch_kart;
+    s_sketch_kart = -1;
+    if (kart < 0) return;
+    const int view = tsr_online_local_view();
+    if (view < 0 || xp_view_kart() >= 0 || (kart == view && kart != 1)) return;
+    const uint32_t end = psx_mod_read_word(SKETCH_PRIM);
+    if (end <= s_sketch_start || end - s_sketch_start > 0x4000u) return;
+    int dx = 0, dy = 0;
+    if (kart == view) {   /* the second player's own: where the first's is */
+        const int a = (50 - (int)(int8_t)psx_mod_read_byte(s_sketch_kart_addr + 806u)) * 256 / 50;
+        dx = (128 - a) - (a + 383);
+        dy = (int16_t)psx_mod_read_half(0x800A958Eu) - (int16_t)psx_mod_read_half(0x800A9592u);
+    }
+    for (uint32_t p = s_sketch_start; p < end;) {
+        const uint32_t tag = psx_mod_read_word(p);
+        if (kart != view) psx_mod_write_word(p, tag & 0x00FFFFFFu);
+        else sketch_move_packet(p + 4u, tag >> 24, dx, dy);
+        p += 4u + 4u * (tag >> 24);
+    }
+}
+static void sketch_hook(struct CPUState* cpu, uint32_t address) {
+    sketch_flush();
+    if (address != SKETCH_FN || tsr_online_local_view() < 0) return;
+    const uint32_t kart = cpu->gpr[4];
+    if (kart < 0x800C1478u || (kart - 0x800C1478u) % 812u) return;   /* the karts */
+    s_sketch_kart = (int)(int8_t)psx_mod_read_byte(kart + 0x90u);
+    s_sketch_kart_addr = kart;
+    s_sketch_start = psx_mod_read_word(SKETCH_PRIM);
 }
 
 static void online_text_hook(struct CPUState* cpu, uint32_t address) {
@@ -2273,6 +2505,20 @@ void tsr_online_humans_update(void) {
     uint8_t n = psx_mod_read_byte(0x800A97E4u);
     if (psx_mod_read_byte(SPLIT_SCREEN) && n == 2u && xp_players() > 0) n = (uint8_t)(2 + xp_players());
     if (psx_mod_read_byte(XP_HUMANS) != n) psx_mod_write_byte(XP_HUMANS, n);
+    {   /* tests: TSR_TEST_LAPS=n laps in a race; TSR_TEST_AIDRIVE=1 the
+         * game's own driver steers every kart (players' too), so a race ends
+         * by itself. Game RAM, from the game's own state each frame: the
+         * same on every PC of a session. */
+        static int s_laps = -1, s_aidrive = -1;
+        if (s_laps < 0) { const char* e = getenv("TSR_TEST_LAPS"); s_laps = e && e[0] ? atoi(e) : 0; }
+        if (s_aidrive < 0) s_aidrive = env_on("TSR_TEST_AIDRIVE");
+        if (s_laps > 0 && psx_mod_read_byte(0x800A9E3Au) != (uint8_t)s_laps) psx_mod_write_byte(0x800A9E3Au, (uint8_t)s_laps);
+        if (s_aidrive && psx_mod_read_word(0x800AA00Cu) - 18u >= 2u)
+            for (uint32_t k = 0; k < n && k < psx_mod_read_byte(XP_KART_COUNT); ++k) {
+                const uint32_t f = XP_KARTS + k * XP_KART_STRIDE + 0x317u;
+                if (!(psx_mod_read_byte(f) & 1u)) psx_mod_write_byte(f, (uint8_t)(psx_mod_read_byte(f) | 1u));
+            }
+    }
 }
 
 static void xp_ai_hook(struct CPUState* cpu, uint32_t address) {
@@ -2282,6 +2528,10 @@ static void xp_ai_hook(struct CPUState* cpu, uint32_t address) {
     if (kart < XP_KARTS || (kart - XP_KARTS) % XP_KART_STRIDE) return;
     const uint32_t k = (kart - XP_KARTS) / XP_KART_STRIDE;
     if (k < 2u || k >= 2u + (uint32_t)s_xp_players || k >= psx_mod_read_byte(XP_KART_COUNT)) return;
+    /* past the line (finish position +0x316): the game's driver takes the
+     * kart to the end, as for players 1-2 (their AI flag set on finishing) */
+    if (psx_mod_read_byte(kart + 0x316u)) return;
+    { static int s_aidrive = -1; if (s_aidrive < 0) s_aidrive = env_on("TSR_TEST_AIDRIVE"); if (s_aidrive) return; }
     if (k == 2u) s_xp_frames++;
     cpu->gpr[2] = xp_buttons((int)k - 2);   /* v0: this kart's buttons */    psx_mod_finish_function();
 }
@@ -2302,6 +2552,7 @@ static void xp_ai_hook(struct CPUState* cpu, uint32_t address) {
 #define XP_FLIP_RA      0x8005D9F0u
 #define XP_CAMS         0x800C2F20u
 #define XP_CAM_SIZE     0x88u
+#define XP_KART_AREA    0x9Fu         /* kart byte: its area (portal walk 0x8004754C) */
 #define XP_CAM_FN       0x8006B394u
 #define XP_CUR_CAM      0x800A9EC8u   /* word: the camera being drawn */
 #define XP_CUR_AREA     0x800A9EC4u   /* byte: the current-area slot being drawn */
@@ -2332,6 +2583,9 @@ static int xp_view_kart(void) {
      * presentation and the countdown too (the widescreen plugin's racing
      * flag waits for the HUD: player 2's view was shown until the start) */
     if (s_xp_view < 2 || !psx_mod_read_byte(SPLIT_SCREEN) || psx_mod_read_word(0x800AA00Cu) - 18u < 2u) return -1;
+    /* the race over (0x800A97E8, set when every player is past the line):
+     * the game's own full-screen finish and results, as players 1-2 see */
+    if (psx_mod_read_byte(0x800A97E8u)) return -1;
     if ((uint32_t)s_xp_view >= psx_mod_read_byte(XP_KART_COUNT)) return -1;
     return s_xp_view;
 }
@@ -2373,6 +2627,11 @@ static int xp_view_pass(struct CPUState* cpu, void* user) {
     psx_mod_write_byte(XP_VIEW_INDEX, 0);
     psx_mod_write_byte(XP_CUR_AREA, 1);
     psx_mod_write_half(XP_AREA_TBL + 2u, s_xp_area);
+    /* the walk starts from the area of the kart of slot 1 (byte +0x9F of
+     * kart 1): kart k's here, or a camera in another area than kart 1's fell
+     * back to kart 1's (walls, railings missing: the old frame showing) */
+    psx_mod_write_byte(XP_KARTS + XP_KART_STRIDE + XP_KART_AREA,
+                       psx_mod_read_byte(XP_KARTS + k * XP_KART_STRIDE + XP_KART_AREA));
     psx_mod_write_word(XP_CUR_CAM, cam);
     xp_call(cpu, XP_VIEW_SETUP, cam, 0, 0);   /* a0: the camera */
     psx_mod_write_byte(XP_VIEW_INDEX, 0);
@@ -2439,9 +2698,10 @@ static int xp_char_taken(int c, int i) {   /* by players 1-2 or the other extra 
 
 static void xp_charsel_hook(struct CPUState* cpu, uint32_t address) {
     (void)cpu; (void)address;
-    if (!s_xp_online) return;
     /* the front end (level 18-19: the menus' house), not a race (it runs there too) */
     if (psx_mod_read_word(0x800AA00Cu) - 18u >= 2u) return;
+    s_charsel_ui = s_ui_frame;   /* a session may start here */
+    if (!s_xp_online) return;
     s_xp_charsel_seen = s_xp_flips;
     for (int i = 0; i < xp_players(); ++i) {
         const uint16_t b = psx_mod_read_half(XP_PADS + 2u * (uint32_t)i);
@@ -2597,10 +2857,21 @@ static void xp_sound_hook(struct CPUState* cpu, uint32_t address) {
         else if (ra == 0x800675D8u) { k = key - 2; base = 0x7F20; }   /* key = kart + 2 */
         else if (ra == 0x80068980u) { k = key - 4; base = 0x7F30; }   /* key = kart + 4 */
         if (k >= 2 && k < 4) key = base + k;
-        /* the eight looped slots: four engines and players 1-2's held-item
-         * sound already take six; karts 3-4's held-item sound is left out
-         * so the other looped sounds still find a slot */
-        if (base == 0x7F20 && k >= 2 && k < 4) { psx_mod_finish_function(); return; }
+        /* the eight looped slots (0x800D7EE8, 24 bytes: key word, voice
+         * halfword +0x12, -1 free): four engines and players 1-2's held-item
+         * sound already take six. Karts 3-4's held-item sound takes a slot
+         * only while another one stays free, and lets it go (not refreshed,
+         * the game drops it) once none is, so the other looped sounds still
+         * find one (game RAM: the same choice on every PC) */
+        if (base == 0x7F20 && k >= 2 && k < 4) {
+            int mine = 0, free = 0;
+            for (uint32_t i = 0; i < 8u; ++i) {
+                const uint32_t slot = 0x800D7EE8u + 24u * i;
+                if ((int32_t)psx_mod_read_word(slot) == key) mine = 1;
+                else if ((int16_t)psx_mod_read_half(slot + 0x12u) == -1) free++;
+            }
+            if (free < (mine ? 1 : 2)) { psx_mod_finish_function(); return; }
+        }
     }
     /* the nearest listener: the players' cameras, then karts 3-4 */
     int32_t best = 0x7FFFFFFF;
@@ -2652,7 +2923,11 @@ static void xp_sound_hook(struct CPUState* cpu, uint32_t address) {
  * cameras, near karts 3-4 only, made the PCs' games part now and then: the
  * sound library's voice bookkeeping 0x800E24C8.. / 0x800D8918 came out
  * differently. Found later: the runtime's idle skip drifting the PCs'
- * clocks (now off in a session, see session_reset); left out for now.) */
+ * clocks, now off in a session, see session_reset.) A voice no camera is
+ * near enough for is played here when kart 3 or 4 is: right after the
+ * game's choice, at its next call (the random number 0x8007EFFC, returning
+ * to 0x8007403C), the cameras' volume is worked out again as the game did
+ * and, when it played nothing, the karts' own. */
 #define XP_VOICE_PLAY   0x80074034u   /* ra of the voice's one-shot */
 
 /* the squared distance (game units / 1024 per axis) to the nearest listener */
@@ -2687,6 +2962,64 @@ static int32_t xp_voice_volume(struct CPUState* cpu, uint32_t kart, uint32_t ra)
     const int32_t vol = 8192 - (int32_t)((uint32_t)root << 5);
     if (vol <= 0) return 0;
     return (vol * 160) >> 13;
+}
+
+#define XP_RAND_FN      0x8007EFFCu
+#define XP_VOICE_AFTER  0x8007403Cu   /* ra of the random number after the voice */
+
+/* the voice's volume from the nearest of the given listeners, as the game
+ * works it out (8192 - 32 * sqrt(d), times 160 >> 13); 0: none near, -1:
+ * the guest went elsewhere */
+static int32_t xp_voice_level(struct CPUState* cpu, int32_t best, uint32_t ra) {
+    if (best == 0x7FFFFFFF) return 0;
+    const uint32_t sp = cpu->gpr[29];
+    cpu->gpr[29] = sp - 64u;
+    const int32_t root = (int32_t)xp_guest_call(cpu, XP_SQRT_FN, ra, (uint32_t)best, 0, 0, 0);
+    cpu->gpr[29] = sp;
+    if (g_psx_call_bail || cpu->pc != 0) return -1;
+    const int32_t vol = 8192 - (int32_t)((uint32_t)root << 5);
+    if (vol <= 0) return 0;
+    return (vol * 160) >> 13;
+}
+
+static void xp_voice_extra_hook(struct CPUState* cpu, uint32_t address) {   /* 0x8007EFFC */
+    (void)address;
+    if (!s_xp_online || cpu->pc != 0 || cpu->gpr[31] != XP_VOICE_AFTER) return;
+    if (!psx_mod_read_byte(SPLIT_SCREEN) || xp_players() <= 0) return;
+    uint32_t gpr[32];
+    memcpy(gpr, cpu->gpr, sizeof gpr);
+    const uint32_t hi = cpu->hi, lo = cpu->lo;
+    const uint32_t kart = gpr[17] - 698u;   /* s1: the kart + 698 */
+    const int32_t x = (int32_t)psx_mod_read_word(kart + 32u), y = (int32_t)psx_mod_read_word(kart + 36u),
+                  z = (int32_t)psx_mod_read_word(kart + 40u);
+    /* the cameras alone: the game's own choice (a voice was played) */
+    int32_t cams = 0x7FFFFFFF;
+    const int ncams = (int)(int8_t)psx_mod_read_byte(0x800A97E4u);
+    for (int i = 0; i < ncams; ++i) {
+        const uint32_t p = XP_CAM_POS + 0x88u * (uint32_t)i;
+        const int32_t dx = (int32_t)(x - (int32_t)psx_mod_read_word(p)) >> 10;
+        const int32_t dy = (int32_t)(y - (int32_t)psx_mod_read_word(p + 4u)) >> 10;
+        const int32_t dz = (int32_t)(z - (int32_t)psx_mod_read_word(p + 8u)) >> 10;
+        const int32_t d = (int32_t)((uint32_t)(dx * dx) + (uint32_t)(dy * dy) + (uint32_t)(dz * dz));
+        if (!(0xFFFF < d) && d < cams) cams = d;
+    }
+    int32_t v = xp_voice_level(cpu, cams, gpr[31]);
+    { static int s_t = -1; if (s_t < 0) s_t = env_on("TSR_TEST_XPVOICE"); if (s_t && v > 0) v = 0; }   /* test: always */
+    if (v == 0) {
+        v = xp_voice_level(cpu, xp_nearest(x, y, z, 0), gpr[31]);
+        if (v > 0) {
+            cpu->gpr[29] = gpr[29] - 64u;
+            (void)xp_guest_call(cpu, XP_ONCE_FN, gpr[31], (uint32_t)(int32_t)(int16_t)gpr[16], 5376u,
+                                (uint32_t)v, (uint32_t)v);
+            if (g_psx_call_bail || cpu->pc != 0) return;
+            static unsigned s_logged;
+            if (s_logged < 3u && !psx_modrb_resimulating())
+                fprintf(stdout, "TSR ONLINE: players 3-4: voice %d near kart 3-4 (volume %d)\n", (int)(int16_t)gpr[16], (int)v), s_logged++;
+        }
+    }
+    if (v < 0) return;   /* the guest went elsewhere */
+    memcpy(cpu->gpr, gpr, sizeof gpr);
+    cpu->hi = hi; cpu->lo = lo;
 }
 
 static void xp_voice_play_hook(struct CPUState* cpu, uint32_t address) {   /* 0x80063D10 */
@@ -2727,7 +3060,7 @@ static int s_active;
 static void online_activate(void) {
     if (s_active) return;
     s_active = 1;
-    if (env_on("TSR_XP_FAKE4")) { s_xp_fake4 = 1; xp_session(4, 0); }   /* test */
+    if (env_on("TSR_XP_FAKE4")) { s_xp_fake4 = 1; xp_session(4, 0); if (env_on("TSR_XP_DRIVE")) s_xp_view = 2; }   /* test */
     fprintf(stdout, "TSR ONLINE PLAY ACTIVATED\n");
     fflush(stdout);
 #if defined(_WIN32)
@@ -2765,6 +3098,10 @@ static void online_setup(void) {
     (void)psx_mod_register_function_entry_plugin("toystoryracer.online", XP_KART_INIT, xp_kart_init_hook);
     (void)psx_mod_register_function_entry_plugin("toystoryracer.online", XP_SOUND_FN, xp_sound_hook);
     (void)psx_mod_register_function_entry_plugin("toystoryracer.online", XP_ONCE_FN, xp_voice_play_hook);
+    (void)psx_mod_register_function_entry_plugin("toystoryracer.online", XP_RAND_FN, xp_voice_extra_hook);
+    (void)psx_mod_register_function_entry_plugin("toystoryracer.online", SKETCH_FN, sketch_hook);
+    (void)psx_mod_register_function_entry_plugin("toystoryracer.online", SKETCH_NEXT_FN, sketch_hook);
+    (void)psx_mod_register_function_entry_plugin("toystoryracer.online", FACES_FN, faces_hook);
 }
 
 PSX_MOD_CONSTRUCTOR(psx_register_tsr_online_plugin) {

@@ -366,12 +366,31 @@ static int prim_box(uint32_t p, int32_t *x0, int32_t *x1, int32_t *y0, int32_t *
 /* Menu elements: 85% of the race HUD size (they are bigger than the HUD). */
 #define MENU_HUD_PERCENT (s_hud_percent * 85 / 100)
 static void scale_packet_at(uint32_t p, int32_t ax, int32_t ay);
+/* Packets the menu element code scaled this frame (the level select's scene
+ * pass leaves them alone): open addressing, emptied per processed frame. */
+#define TOUCH_SLOTS 1024u
+static uint32_t s_touch[TOUCH_SLOTS];
+static void touch_clear(void) { memset(s_touch, 0, sizeof s_touch); }
+static void touch_add(uint32_t p) {
+    for (uint32_t i = (p >> 2) & (TOUCH_SLOTS - 1u), n = 0; n < TOUCH_SLOTS; n++, i = (i + 1u) & (TOUCH_SLOTS - 1u)) {
+        if (s_touch[i] == p) return;
+        if (!s_touch[i]) { s_touch[i] = p; return; }
+    }
+}
+static int touched(uint32_t p) {
+    for (uint32_t i = (p >> 2) & (TOUCH_SLOTS - 1u), n = 0; n < TOUCH_SLOTS; n++, i = (i + 1u) & (TOUCH_SLOTS - 1u)) {
+        if (s_touch[i] == p) return 1;
+        if (!s_touch[i]) return 0;
+    }
+    return 0;
+}
 static void scale_packet(uint32_t p, int edge, int32_t ay) {
     int32_t w = (int32_t)psx_mod_display_width();
     if (w <= 0) w = 512;
     scale_packet_at(p, edge < 0 ? 0 : w, ay);
 }
 static void scale_packet_at(uint32_t p, int32_t ax, int32_t ay) {
+    touch_add(p);
     uint32_t cmd = psx_mod_read_word(p + 4u) >> 24;
     static const uint8_t off_ft[] = { 8, 16, 24, 32 }, off_gt[] = { 8, 20, 32, 44 },
                          off_f[] = { 8, 12, 16, 20 };
@@ -455,12 +474,30 @@ static void ui_process_frame(void);
 static int particle_at(uint32_t p);
 static void particle_touch(void);
 
+/* The level select's stack (blocks, star) above the 4:3 screen: the icon
+ * drawer culls an icon wholly above line 0, but the shrunk scene shows more
+ * of the stack above. Such a call is drawn lower by s_ui_yshift lines (past
+ * the cull) and its packet moved back up as soon as it is made. */
+#define LVSEL_FN_LO 0x8003EF24u   /* the level select's drawing (stack, star, cards) */
+#define LVSEL_FN_HI 0x8003FE80u
+static int32_t s_ui_yshift;
+static void move_packet(uint32_t p, int32_t dx, int32_t dy);
 static void ui_flush(void) {
     /* a new frame without particles must not keep its buffer's old ones */
     particle_touch();
     if (!s_ui_pending) return;
     s_ui_pending = 0;
     uint32_t start = s_ui_start, end = psx_mod_read_word(PRIM_CURSOR);
+    if (s_ui_yshift) {
+        uint32_t pk[8];
+        const uint32_t e2 = end > start + 64u ? start + 64u : end;
+        const int n = ram_address(start) && ram_address(e2) && e2 > start ? ui_collect(start, e2, pk, 8) : 0;
+        /* the icon's own quad only (the star's rope, drawn next by other
+         * code, follows it in the buffer) */
+        for (int k = 0; k < n; k++)
+            if (((psx_mod_read_word(pk[k] + 4u) >> 24) & 0xFCu) == 0x2Cu) { move_packet(pk[k], 0, -s_ui_yshift); break; }
+        s_ui_yshift = 0;
+    }
     /* an icon is one packet (+ its draw mode): do not take in whatever other
      * code draws next (the preview's letter-by-letter titles) */
     if (s_ui_maxlen && end > start + s_ui_maxlen) end = start + s_ui_maxlen;
@@ -514,6 +551,7 @@ static void move_packet(uint32_t p, int32_t dx, int32_t dy) {
     }
 }
 
+static int s_scene;   /* this frame is the level select's (its dresser is drawn) */
 static void ui_process(const UiEl *el, int charsel) {
     uint32_t start = el->start, end = el->end;
     if (!ram_address(start) || !ram_address(end) || end <= start || end - start > 0x2000u) return;
@@ -594,7 +632,9 @@ static void ui_process(const UiEl *el, int charsel) {
         /* menu and preview texts in the middle shrink like the anchored
          * ones (prompts about their centre, others about the screen's
          * centre line at their own height) */
-        if (el->edge != 2 || el->mid)
+        /* (the level select's scenery and titles: shrunk by the scene pass,
+         * all about one point) */
+        if ((el->edge != 2 || el->mid) && !(s_scene && el->edge == 2))
             for (int k = 0; k < n; k++) scale_packet_at(pk[k], sx, sy);
         /* prompts left in the middle (language, new game, character
          * select): spread a little, to the spacing of the menu's corner
@@ -651,6 +691,7 @@ static void ui_process_frame(void) {
      * own collectibles counter, or level names in its prompts */
     int charsel = menu_screen() && !s_f_lvsel && (s_f_num || s_f_levels);
     ui_tags_clear();
+    touch_clear();
     s_ui_done_fb = psx_mod_read_word(0x800A9E34u);
     for (int i = 0; i < s_nel; i++) ui_process(&s_el[i], charsel);
     s_nel = 0; s_f_num = 0; s_f_levels = 0; s_f_lvsel = 0;
@@ -765,14 +806,38 @@ static int tsr_world_scene(void) {
 
 /* ---- star wipe -------------------------------------------------------------
  * Scene changes close and open a star-shaped hole over the cloud sky
- * (0x8004B448, after its cloud loop): ten flat quads between the star's
- * outline and a ring of radius 546 x 341 around the screen centre (256, 128),
- * the last packets of the frame. Quad vertices: star i, ring i, star i + 1,
- * ring i + 1. The ring is sized for 4:3 (it still covers 21:9); in wider
- * views the sides stayed uncovered. The star and its ring are enlarged about
- * the centre just enough for the ring to cover the wide view (the GPU's
- * 1023 x 511 polygon limit allows up to about 1.45). */
+ * (0x8004B448, after its cloud loop, while its progress gp+0x788 < 0x80):
+ * ten flat quads between the star's outline and a ring of radius 546 x 341
+ * around the screen centre (256, 128). Quad vertices: star i, ring i, star
+ * i + 1, ring i + 1; star point i lies on the line from the centre to ring
+ * point i, at t (outer points) or 0.5625 t (inner points) of the ring's
+ * radius, t = (0x80 - progress) / 0x80.
+ * The ring is sized for 4:3 (it still covers 21:9); in wider views the sides
+ * stayed uncovered: the star and its ring are enlarged about the centre just
+ * enough for the ring to cover the wide view (the GPU's 1023 x 511 polygon
+ * limit allows up to about 1.45).
+ * Fully open (t = 1) the inner points are still inside the ring: the corners
+ * between the star's points stayed sky blue until the wipe ended and vanished
+ * at once (a sliver in 4:3, most of the sides at 32:9). The star grows a
+ * little faster as it opens, h = 1 + (1/0.5625 - 1) t^2, each point stopping
+ * at the ring: fully open it is the ring and covers nothing.
+ * Usually the star's quads are the frame's last packets; entering a race other
+ * packets follow them: look back from the cursor. */
 #define STAR_QUADS 10
+static uint32_t s_wipe_done_a, s_wipe_done_w;   /* DrawOTag can run twice */
+
+static int star_wipe_at(uint32_t first) {
+    for (int i = 0; i < STAR_QUADS; i++) {
+        const uint32_t p = first + (uint32_t)i * 24u;
+        if ((psx_mod_read_word(p) >> 24) != 5u || (psx_mod_read_word(p + 4u) >> 24) != 0x28u) return 0;
+        /* star/ring i + 1 of this quad are star/ring i of the next one */
+        const uint32_t q = i + 1 < STAR_QUADS ? p + 24u : first;
+        if (psx_mod_read_word(p + 16u) != psx_mod_read_word(q + 8u) ||
+            psx_mod_read_word(p + 20u) != psx_mod_read_word(q + 12u)) return 0;
+    }
+    return 1;
+}
+
 static void star_wipe_widen(void) {
     int32_t m = psx_mod_widescreen_x_margin();
     if (m <= 0) return;
@@ -780,35 +845,55 @@ static void star_wipe_widen(void) {
      * centre; a decagon's apothem is cos 18 = 0.951 of its radius */
     float ex = (256.0f + (float)m) / 546.0f, ey = 128.0f / 341.0f;
     float g = 1.03f * sqrtf(ex * ex + ey * ey) / 0.951f;
-    if (g <= 1.02f) return;
+    if (g < 1.0f) g = 1.0f;
     if (g > 1.45f) g = 1.45f;
-    uint32_t cur = psx_mod_read_word(PRIM_CURSOR);
-    uint32_t first = cur - STAR_QUADS * 24u;
-    if (!ram_address(first) || !ram_address(cur)) return;
-    for (int i = 0; i < STAR_QUADS; i++) {
-        uint32_t p = first + (uint32_t)i * 24u;
-        if ((psx_mod_read_word(p) >> 24) != 5u || (psx_mod_read_word(p + 4u) >> 24) != 0x28u) return;
+    const uint32_t cur = psx_mod_read_word(PRIM_CURSOR);
+    uint32_t first = 0;
+    for (uint32_t a = cur - STAR_QUADS * 24u; a + 0x4000u >= cur; a -= 4u) {
+        if (!ram_address(a) || !ram_address(a + STAR_QUADS * 24u)) return;
+        if ((psx_mod_read_word(a + 4u) >> 24) == 0x28u && star_wipe_at(a)) { first = a; break; }
     }
-    /* already enlarged (DrawOTag can run more than once per frame): the
-     * first quad's ring vertex is off the game's ellipse */
-    {
-        float rx = (float)((int16_t)psx_mod_read_half(first + 12u) - 256) / 546.0f;
-        float ry = (float)((int16_t)psx_mod_read_half(first + 14u) - 128) / 341.0f;
-        if (sqrtf(rx * rx + ry * ry) > (1.0f + g) * 0.5f) return;
-    }
+    if (!first) return;
+    if (first == s_wipe_done_a && psx_mod_read_word(first + 8u) == s_wipe_done_w) return;
+    /* t: the outer points' share of the ring's radius */
+    float t = 0.0f, r[STAR_QUADS];
     for (int i = 0; i < STAR_QUADS; i++) {
-        uint32_t p = first + (uint32_t)i * 24u;
-        for (int v = 0; v < 4; v++) {
-            uint32_t o = p + 8u + (uint32_t)v * 4u;
-            float x = 256.0f + (float)((int16_t)psx_mod_read_half(o) - 256) * g;
-            float y = 128.0f + (float)((int16_t)psx_mod_read_half(o + 2u) - 128) * g;
+        const uint32_t p = first + (uint32_t)i * 24u;
+        const float sx = (float)((int16_t)psx_mod_read_half(p + 8u) - 256), sy = (float)((int16_t)psx_mod_read_half(p + 10u) - 128);
+        const float rx = (float)((int16_t)psx_mod_read_half(p + 12u) - 256), ry = (float)((int16_t)psx_mod_read_half(p + 14u) - 128);
+        const float rl = sqrtf(rx * rx + ry * ry);
+        r[i] = rl > 1.0f ? sqrtf(sx * sx + sy * sy) / rl : 0.0f;
+        if (r[i] > t) t = r[i];
+    }
+    if (t > 1.0f) t = 1.0f;
+    const float h = 1.0f + (1.0f / 0.5625f - 1.0f) * t * t;
+    for (int i = 0; i < STAR_QUADS; i++) {
+        const uint32_t p = first + (uint32_t)i * 24u;
+        const float rx = (float)((int16_t)psx_mod_read_half(p + 12u) - 256), ry = (float)((int16_t)psx_mod_read_half(p + 14u) - 128);
+        const float sx = (float)((int16_t)psx_mod_read_half(p + 8u) - 256), sy = (float)((int16_t)psx_mod_read_half(p + 10u) - 128);
+        float k = h;   /* the star point, stopping at its ring point */
+        if (r[i] * k > 1.0f) k = r[i] > 0.0f ? 1.0f / r[i] : 1.0f;
+        const float px[2] = { 256.0f + sx * k * g, 256.0f + rx * g };
+        const float py[2] = { 128.0f + sy * k * g, 128.0f + ry * g };
+        for (int v = 0; v < 2; v++) {
+            float x = px[v], y = py[v];
             /* the GPU's coordinate range; only reached outside the view */
             if (x < -1024.0f) x = -1024.0f; if (x > 1023.0f) x = 1023.0f;
             if (y < -1024.0f) y = -1024.0f; if (y > 1023.0f) y = 1023.0f;
+            const uint32_t o = p + 8u + (uint32_t)v * 4u;
             psx_mod_write_half(o, (uint16_t)(int16_t)floorf(x + 0.5f));
             psx_mod_write_half(o + 2u, (uint16_t)(int16_t)floorf(y + 0.5f));
         }
     }
+    /* vertices 3 and 4 of each quad are the next quad's 1 and 2 */
+    for (int i = 0; i < STAR_QUADS; i++) {
+        const uint32_t p = first + (uint32_t)i * 24u;
+        const uint32_t q = i + 1 < STAR_QUADS ? p + 24u : first;
+        psx_mod_write_word(p + 16u, psx_mod_read_word(q + 8u));
+        psx_mod_write_word(p + 20u, psx_mod_read_word(q + 12u));
+    }
+    s_wipe_done_a = first;
+    s_wipe_done_w = psx_mod_read_word(first + 8u);
 }
 
 /* ---- snow ------------------------------------------------------------------
@@ -868,10 +953,25 @@ static void particle_close(uint32_t fb) {
     s_last_dot_fb = fb;
 }
 
+/* A particle's own packet: a POLY_FT4 with the flakes' or the stars' CLUT
+ * (0x3E7E / 0x3E7F) on a page 0x20-0x3F. A particle off screen writes
+ * nothing at its recorded start, and the packets drawn next (a menu prompt's
+ * letters) took its place: taken for particles, they were left out of their
+ * prompt (the first letters stayed in the 4:3 place) or copied aside. */
+static int particle_packet_ok(uint32_t a) {
+    if ((psx_mod_read_word(a) >> 24) != 9u || ((psx_mod_read_word(a + 4u) >> 24) & 0xFCu) != 0x2Cu) return 0;
+    const uint32_t clut = psx_mod_read_word(a + 12u) >> 16, tp = psx_mod_read_word(a + 20u) >> 16;
+    /* CLUT x 992 / 1008 on row 249 (European discs: 0x3E7E / 0x3E7F) or
+     * row 250 (American disc: 0x3EBE / 0x3EBF): the VRAM layout is not the
+     * same on every disc */
+    const uint32_t row = clut >> 6;
+    return (clut & 0x3Eu) == 0x3Eu && row >= 248u && row <= 251u && (tp & 0x1E0u) == 0x20u;
+}
+
 /* the particle's POLY_FT4 at or just after its recorded start, else 0 */
 static uint32_t particle_packet(uint32_t start, uint32_t cur) {
     for (uint32_t a = start & ~3u; a + 40u <= cur && a < start + 64u; a += 4u)
-        if ((psx_mod_read_word(a) >> 24) == 9u && ((psx_mod_read_word(a + 4u) >> 24) & 0xFCu) == 0x2Cu)
+        if (particle_packet_ok(a))
             return a;
     return 0u;
 }
@@ -881,13 +981,14 @@ static uint32_t particle_packet(uint32_t start, uint32_t cur) {
 static int particle_at(uint32_t p) {
     for (int k = 0; k < 2; k++)
         for (int i = 0; i < s_ps[k].n; i++)
-            if (p >= s_ps[k].a[i] && p < s_ps[k].a[i] + 64u) return 1;
+            if (p >= s_ps[k].a[i] && p < s_ps[k].a[i] + 64u) return particle_packet_ok(p);
     return 0;
 }
 
 /* copies of the particle packet a where they land in the wide view; 0 when
  * the frame's packet buffer is full */
 static int particle_widen(uint32_t a, int32_t m, int32_t w);
+static void particle_place(uint32_t a);
 
 static void snow_widen(void) {
     int32_t m = psx_mod_widescreen_x_margin();
@@ -900,8 +1001,44 @@ static void snow_widen(void) {
     /* DrawOTag can run more than once per frame: each particle once */
     for (; s->done < s->n; s->done++) {
         uint32_t a = particle_packet(s->a[s->done], cur);
-        if (a && !particle_widen(a, m, w)) break;
+        if (!a) continue;
+        particle_place(a);   /* once: a full buffer still moves on */
+        if (!particle_widen(a, m, w)) { s->done++; break; }
     }
+}
+
+/* Online each PC shows its own view of the split screen full screen
+ * (tsr_online_list_hook: the view's rows moved, not stretched), and the
+ * particles stay in the band of the view's height: the winner's stars began
+ * below the top prompts and were gone before the bottom. Each one is moved
+ * away from the view's centre line by the screen's height over the view's
+ * (its shape kept), so they cover the screen as on one player's. The view's
+ * packets are relative to its own top row. */
+int tsr_online_view_band(int *top, int *bottom, int *screen_bottom, int *cy);
+/* A frame's particles can be gone through twice (a second DrawOTag of the
+ * buffer starts its record afresh): a packet already moved (its first
+ * vertex still the word written here) is left as it is. */
+#define PLACED_MAX 256
+static uint32_t s_placed_a[PLACED_MAX], s_placed_w[PLACED_MAX];
+static unsigned s_placed_next;
+static void particle_place(uint32_t a) {
+    int top, bottom, sb, cy;
+    if (tsr_online_view_band(&top, &bottom, &sb, &cy) < 0) return;
+    for (unsigned i = 0; i < PLACED_MAX; i++)
+        if (s_placed_a[i] == a && s_placed_w[i] == psx_mod_read_word(a + 8u)) return;
+    const int32_t vh = bottom - top + 1, sh = sb + 1;
+    if (vh <= 0 || vh >= sh) return;
+    int32_t sum = 0;
+    for (int v = 0; v < 4; v++) sum += (int16_t)psx_mod_read_half(a + 10u + (uint32_t)v * 8u);
+    const int32_t d = sum / 4 - (cy - top);
+    const int32_t dy = d * (sh - vh) / vh;
+    for (int v = 0; v < 4; v++) {
+        const uint32_t o = a + 10u + (uint32_t)v * 8u;
+        psx_mod_write_half(o, (uint16_t)(int16_t)((int16_t)psx_mod_read_half(o) + dy));
+    }
+    s_placed_a[s_placed_next % PLACED_MAX] = a;
+    s_placed_w[s_placed_next % PLACED_MAX] = psx_mod_read_word(a + 8u);
+    s_placed_next++;
 }
 
 static int particle_widen(uint32_t a, int32_t m, int32_t w) {
@@ -933,6 +1070,193 @@ static int particle_widen(uint32_t a, int32_t m, int32_t w) {
     return 1;
 }
 
+/* ---- level select scene ------------------------------------------------------
+ * The level select's dresser (it slides in from the right with the blocks) is
+ * one textured quad: a whole 256x256 texture page (tpage 0xE7, 8-bit, CLUT
+ * 0x3FB0) drawn 409x192, matched on every field (command, CLUT, tpage, the
+ * four corner texels, the rectangle's size). A frame that draws it is the
+ * level select's, and there, widescreen only:
+ * - the scene (dresser, blocks, level card, titles: the textured polygons
+ *   chained after the dresser that the menu element code did not take, i.e.
+ *   not the prompts nor the army men) shrinks like the other menus,
+ *   all about one point, the bottom of the screen's centre line, so its
+ *   parts keep together and the dresser stays on the bottom edge. Packets
+ *   wholly below the screen (hidden icons) are left where they are.
+ * - the dresser's picture stops at the texture's right edge, past the 4:3
+ *   screen's; in widescreen that cut shows. A mirrored copy is drawn right
+ *   after it (same OT chain, so the blocks stay in front): u reversed, which
+ *   completes the dresser. */
+static int dresser_quad(uint32_t a) {
+    if ((psx_mod_read_word(a) >> 24) != 9u || ((psx_mod_read_word(a + 4u) >> 24) & 0xFCu) != 0x2Cu) return 0;
+    if ((psx_mod_read_word(a + 12u) >> 16) != 0x3FB0u || ((psx_mod_read_word(a + 20u) >> 16) & 0x1FFu) != 0xE7u) return 0;
+    static const uint16_t uv[4] = { 0x0000u, 0x00FFu, 0xFF00u, 0xFFFFu };
+    for (int k = 0; k < 4; k++)
+        if (psx_mod_read_half(a + 12u + 8u * (uint32_t)k) != uv[k]) return 0;
+    int32_t x[4], y[4];
+    for (int k = 0; k < 4; k++) {
+        x[k] = (int16_t)psx_mod_read_half(a + 8u + 8u * (uint32_t)k);
+        y[k] = (int16_t)psx_mod_read_half(a + 10u + 8u * (uint32_t)k);
+    }
+    if (x[0] != x[2] || x[1] != x[3] || y[0] != y[1] || y[2] != y[3]) return 0;
+    const int32_t w = x[1] - x[0], h = y[2] - y[0];
+    return w >= 400 && w <= 420 && h >= 186 && h <= 198;
+}
+
+/* The cloud sky's packets of the frame being built (with their copies). */
+#define SCENE_MAX_CR 64
+static uint32_t s_cr[SCENE_MAX_CR][2], s_cr_fb;
+static int s_ncr;
+static void cloud_range(uint32_t fb, uint32_t a, uint32_t b) {
+    if (fb != s_cr_fb) { s_ncr = 0; s_cr_fb = fb; }
+    if (s_ncr < SCENE_MAX_CR) { s_cr[s_ncr][0] = a; s_cr[s_ncr][1] = b; s_ncr++; }
+}
+/* (by address: the ranges are the frame's being built, renewed when the
+ * next frame's first cloud is drawn; at DrawOTag the buffer word may have
+ * moved on already) */
+static int in_cloud(uint32_t a) {
+    for (int i = 0; i < s_ncr; i++)
+        if (a >= s_cr[i][0] && a < s_cr[i][1]) return 1;
+    return 0;
+}
+
+/* The frame's packets follow its OT (base at 0x800A9B10), up to the prim
+ * cursor. The scene is the dresser's chain: the game draws the sky (clouds)
+ * before it and then the blocks, titles, level card and the prompts and army
+ * men (those taken by the menu element code). The packet after a, 0 where
+ * the chain leaves the frame's packets. */
+static uint32_t scene_next(uint32_t a, uint32_t lo, uint32_t hi) {
+    const uint32_t t = psx_mod_read_word(a) & 0x00FFFFFFu;
+    if (t == 0x00FFFFFFu) return 0;
+    const uint32_t n = 0x80000000u | t;
+    return n >= lo && n + 8u <= hi && (n & 3u) == 0u ? n : 0;
+}
+static uint32_t s_scene_dresser;
+static int scene_bounds(uint32_t *lo, uint32_t *hi) {
+    const uint32_t otb = 0x80000000u | (psx_mod_read_word(0x800A9B10u) & 0x00FFFFFFu);
+    const uint32_t end = psx_mod_read_word(PRIM_CURSOR);
+    if (!ram_address(otb) || !ram_address(end) || end < otb || end - otb > 0x40000u) return 0;
+    *lo = otb; *hi = end;
+    return 1;
+}
+/* Set (2) by the level select's own drawing calls while a frame is built
+ * (its blocks, army man, counter): scrolled up the stack the dresser is off
+ * the screen and not drawn. The game calls DrawOTag twice a frame, the first
+ * time before the sky is drawn: the mark lasts until the scene is done, or
+ * two DrawOTags. */
+static int s_scene_mark;
+/* The level select's own drawing code ran: its scene this frame. Back from
+ * a race the racing flag still held for up to a second (the progress bar's
+ * hold), so the first frames of the level select were left at the 4:3 size
+ * and the scene jumped smaller when it ran out: the race is over now. */
+static void level_select_seen(void) {
+    s_ui_lvsel = 1;
+    s_scene_mark = 2;
+    s_race_seen = 0;
+    g_tsr_racing = 0;
+}
+static uint32_t s_scene_done_frame = 0xFFFFFFFFu;
+/* DrawOTag, before the menu elements are processed: is this the level select? */
+static void scene_detect(void) {
+    s_scene = 0;
+    s_scene_dresser = 0;
+    const int mark = s_scene_mark > 0;
+    if (s_scene_mark > 0) s_scene_mark--;
+    if (s_scene_done_frame == g_tsr_game_frames) return;   /* done this frame */
+    if (!menu_screen() || psx_mod_widescreen_x_margin() <= 0) return;
+    uint32_t lo, hi;
+    if (!scene_bounds(&lo, &hi)) return;
+    for (uint32_t a = lo; a + 40u <= hi; a += 4u)
+        if (dresser_quad(a)) { s_scene_dresser = a; break; }
+    s_scene = mark || s_scene_dresser;
+}
+/* After them: shrink the rest of the scene, then complete the dresser. */
+static void scene_apply(void) {
+    if (!s_scene) return;
+    s_scene = 0;   /* once per frame (DrawOTag can come more than once) */
+    uint32_t lo, hi;
+    if (!scene_bounds(&lo, &hi)) return;
+    if (s_scene_dresser && !dresser_quad(s_scene_dresser)) s_scene_dresser = 0;
+    /* the scene's chain starts after the sky: the first cloud packet drawn
+     * (the frame's first cloud call, the last in the chain) links on to it */
+    uint32_t a = 0;
+    for (int i = 0; i < s_ncr; i++)
+        if (s_cr[i][1] > s_cr[i][0] && s_cr[i][0] >= lo && s_cr[i][0] < hi && (!a || s_cr[i][0] < a)) a = s_cr[i][0];
+    if (a < lo || a >= hi) a = s_scene_dresser;
+    if (!a) return;   /* the sky not drawn yet (the frame's first DrawOTag) */
+    s_scene_mark = 0;
+    s_scene_done_frame = g_tsr_game_frames;
+    int32_t w = (int32_t)psx_mod_display_width();
+    if (w <= 0) w = 512;
+    const int32_t h = anchor_y(0x7FFF);   /* the screen's bottom */
+    for (int guard = 0; a && guard < 2000; guard++, a = scene_next(a, lo, hi)) {
+        const uint32_t cmd = psx_mod_read_word(a + 4u) >> 24;
+        if (cmd >= 0x40u && cmd < 0x60u && !(cmd & 0x08u) && !touched(a) && !in_cloud(a)) {
+            /* a line (the star's rope): shrunk with the scene, its upper end
+             * then taken back up along it to its own height (it hangs from
+             * above the screen) */
+            const uint32_t o0 = 8u, o1 = (cmd & 0x10u) ? 16u : 12u;
+            const int32_t y0 = (int16_t)psx_mod_read_half(a + o0 + 2u), y1 = (int16_t)psx_mod_read_half(a + o1 + 2u);
+            scale_packet_at(a, w / 2, h);
+            const uint32_t ot = y0 < y1 ? o0 : o1, ob = y0 < y1 ? o1 : o0;
+            const int32_t ytop = y0 < y1 ? y0 : y1;
+            const int32_t tx = (int16_t)psx_mod_read_half(a + ot), ty = (int16_t)psx_mod_read_half(a + ot + 2u);
+            const int32_t bx = (int16_t)psx_mod_read_half(a + ob), by = (int16_t)psx_mod_read_half(a + ob + 2u);
+            if (ty < by && ytop < ty) {
+                const int32_t nx = bx + (int32_t)((int64_t)(tx - bx) * (ytop - by) / (ty - by));
+                psx_mod_write_half(a + ot, (uint16_t)nx);
+                psx_mod_write_half(a + ot + 2u, (uint16_t)ytop);
+            }
+            psx_mod_tag_hud_primitive(a, 0);
+            continue;
+        }
+        if ((cmd & 0xE4u) != 0x24u) continue;   /* textured polygons only */
+        if (touched(a) || in_cloud(a)) continue;
+        int32_t x0, x1, y0, y1;
+        if (!prim_box(a, &x0, &x1, &y0, &y1) || y0 >= h) continue;
+        psx_mod_tag_hud_primitive(a, 0);
+        scale_packet_at(a, w / 2, h);
+    }
+    /* the dresser's mirrored copy, from its shrunk quad */
+    const uint32_t p = s_scene_dresser;
+    if (!p) return;
+    const int32_t x0 = (int16_t)psx_mod_read_half(p + 8u), x1 = (int16_t)psx_mod_read_half(p + 16u);
+    const int32_t dw = x1 - x0;
+    if (dw < 2) return;
+    /* GPU x is 11-bit signed: past 1023 a vertex wraps to the left and the
+     * quad is dropped. Sliding in, the dresser's right edge is out there
+     * (unseen in 4:3, not in the widest reveals) and so is the copy's: both
+     * are cut at 1000, past any reveal, with u to match. */
+    if (x1 > 1000) {
+        const uint32_t uc = (uint32_t)(((1000 - x0) * 255 + dw / 2) / dw);
+        for (uint32_t k = 1u; k < 4u; k += 2u) {
+            psx_mod_write_half(p + 8u + 8u * k, 1000u);
+            psx_mod_write_half(p + 12u + 8u * k, (uint16_t)((psx_mod_read_half(p + 12u + 8u * k) & 0xFF00u) | uc));
+        }
+        return;
+    }
+    /* the copy starts one pixel inside the dresser and two texels in from
+     * the texture's edge: the edge column (the cut) and the filtering across
+     * the seam drew a thin line there */
+    const int32_t xl = x1 - 1, xe = x1 + dw, xr = xe < 1000 ? xe : 1000;
+    if (xr <= xl + 1) return;
+    const uint32_t ul = 253u;
+    const uint32_t ur = (uint32_t)((int32_t)ul - ((xr - xl) * (int32_t)ul + (xe - xl) / 2) / (xe - xl));
+    const uint32_t q = psx_mod_read_word(PRIM_CURSOR);
+    if (!ram_address(q) || q + 40u >= psx_mod_read_word(PRIM_LIMIT)) return;
+    for (uint32_t k = 4u; k < 40u; k += 4u) psx_mod_write_word(q + k, psx_mod_read_word(p + k));
+    for (uint32_t k = 0; k < 4u; k++) {
+        const int right = (k & 1u) != 0u;
+        const uint32_t v = k < 2u ? 0x00u : 0xFFu;
+        psx_mod_write_half(q + 8u + 8u * k, (uint16_t)(right ? xr : xl));
+        psx_mod_write_half(q + 12u + 8u * k, (uint16_t)((v << 8) | (right ? ur : ul)));
+    }
+    const uint32_t t = psx_mod_read_word(p);
+    psx_mod_write_word(q, (9u << 24) | (t & 0x00FFFFFFu));
+    psx_mod_write_word(p, (t & 0xFF000000u) | (q & 0x00FFFFFFu));
+    psx_mod_write_word(PRIM_CURSOR, q + 40u);
+    psx_mod_tag_hud_primitive(q, 0);
+}
+
 static void cloud_flush(void);
 /* DrawOTag: the frame's packets are complete, nothing drawn yet. */
 static void tsr_linked_list_hook(void) {
@@ -945,6 +1269,7 @@ static void tsr_linked_list_hook(void) {
     cloud_flush();
     sky_split_flush();
     ui_flush();
+    scene_detect();
     if (s_nel) ui_process_frame();
     else {
         /* a new frame without menu elements (DrawOTag can come more than
@@ -953,6 +1278,7 @@ static void tsr_linked_list_hook(void) {
         if (fb != s_ui_done_fb && menu_screen()) { ui_tags_clear(); s_ui_done_fb = fb; }
     }
     ui_zone_pass();
+    scene_apply();
     particle_close(psx_mod_read_word(0x800A9E34u));
 }
 
@@ -970,18 +1296,27 @@ static int results_text(uint32_t ra) {
     return results_screen() &&
            (ra == 0x800393F8u || ra == 0x800394BCu || ra == 0x80039624u ||
             ra == 0x80039704u || ra == 0x80039804u || ra == 0x80039A0Cu ||
-            ra == 0x8003D3A8u || ra == 0x8003D494u || ra == 0x8003D518u);
+            ra == 0x8003D3A8u || ra == 0x8003D494u || ra == 0x8003D518u ||
+            /* the battle standings: "ROUND n/m" and the boxing glove over
+             * the leader (they stayed put while the heads moved in) */
+            ra == 0x8003D004u || ra == 0x8003D1ECu);
 }
 static int results_icon(uint32_t ra) {
     return results_screen() &&
-           (ra == 0x80039B14u || ra == 0x80039C28u || ra == 0x80039CCCu);
+           (ra == 0x80039B14u || ra == 0x80039C28u || ra == 0x80039CCCu || ra == 0x8003D168u);
 }
+
+/* A text drawn by another plugin as part of a menu prompt (the online
+ * plugin's "SELECT ONLINE" under the main menu's prompt): the drawer call
+ * site it stands for, taken by the next text element. */
+uint32_t g_tsr_ui_ra_override;
 
 static void tsr_ui_text_entry(struct CPUState* cpu, uint32_t address) {
     (void)address;
     sky_split_flush();
     ui_flush();
-    uint32_t ra = cpu->gpr[31];
+    uint32_t ra = g_tsr_ui_ra_override ? g_tsr_ui_ra_override : cpu->gpr[31];
+    g_tsr_ui_ra_override = 0;
     s_ui_ra = ra;
     if (ra >= UI_COUNTER_FN && ra < UI_COUNTER_END) {
         s_ui_start = psx_mod_read_word(PRIM_CURSOR);
@@ -1038,10 +1373,21 @@ static void tsr_ui_text_entry(struct CPUState* cpu, uint32_t address) {
         if (ra == 0x8003B558u) s_f_levels = 1;   /* "N LIVELLI DISPONIBILI" */
         s_ui_legal = ra == 0x8003CB98u || ra == 0x80037100u;
         s_ui_right = ra == 0x8003F4B8u;   /* level select "0/200" */
-        if (ra == 0x8003F4B8u || ra == 0x8003F640u || ra == 0x8003F9B4u) s_ui_lvsel = 1;
+        if (ra == 0x8003F4B8u || ra == 0x8003F640u || ra == 0x8003F9B4u) level_select_seen();
         s_ui_scale_mid = ra != 0x8007A934u && ra != 0x80038CB8u && ra != 0x80038D1Cu &&
                          ra != 0x8003CB98u && ra != 0x80037100u;
         s_ui_results = results_text(ra);
+        /* the cup winner screen (standings mode 3): its two trophies, top
+         * right (383, 64) and bottom left (128, 191), sit in the corners
+         * the prompts leave free: by side, like the prompts (shrunk about
+         * the centre with the standings they ended up next to the head).
+         * The same calls draw the standings' labels in the other modes. */
+        if (results_screen() && psx_mod_read_half(0x800A9CF2u) == 3u &&
+            (ra == 0x8003D3A8u || ra == 0x8003D494u || ra == 0x8003D518u)) {
+            s_ui_results = 0;
+            s_ui_edge = 0;
+            s_ui_lvsel = 1;   /* not the character select */
+        }
     }
 }
 
@@ -1054,7 +1400,14 @@ static void tsr_ui_text_entry(struct CPUState* cpu, uint32_t address) {
 static uint32_t s_cloud_start, s_cloud_fb;
 static int s_cloud_pending;
 
+static void cloud_flush_run(void);
 static void cloud_flush(void) {
+    if (!s_cloud_pending) return;
+    const uint32_t a = s_cloud_start, fb = s_cloud_fb;
+    cloud_flush_run();
+    cloud_range(fb, a, psx_mod_read_word(PRIM_CURSOR));
+}
+static void cloud_flush_run(void) {
     if (!s_cloud_pending) return;
     s_cloud_pending = 0;
     uint32_t p = s_cloud_start, end = psx_mod_read_word(PRIM_CURSOR);
@@ -1420,7 +1773,12 @@ static void tsr_ui_icon_entry(struct CPUState* cpu, uint32_t address) {
         s_ui_maxlen = 64u;
         s_ui_legal = 0;
         s_ui_right = ra == 0x8003F5ACu;   /* level select army man */
-        if (ra == 0x8003F5ACu || ra == 0x8003F1A0u || ra == 0x8003FD6Cu) s_ui_lvsel = 1;
+        if (ra >= LVSEL_FN_LO && ra < LVSEL_FN_HI && (int32_t)cpu->gpr[5] < 96 &&
+            menu_screen() && psx_mod_widescreen_x_margin() > 0) {
+            s_ui_yshift = 128 - (int32_t)cpu->gpr[5];
+            cpu->gpr[5] = 128u;
+        }
+        if (ra == 0x8003F5ACu || ra == 0x8003F1A0u || ra == 0x8003FD6Cu) level_select_seen();
         /* the toy blocks beside "1 LIVELLO DISPONIBILE" shrink with it */
         /* (the level select's dresser, blocks and level cards are scenery:
          * left at their size) */

@@ -1390,7 +1390,7 @@ index e102b03a..a30add2e 100644
          } else {
              state->hit_limit = 1;
 diff --git a/runtime/src/gpu.c b/runtime/src/gpu.c
-index b2857352..f3484623 100644
+index b2857352..82463d97 100644
 --- a/runtime/src/gpu.c
 +++ b/runtime/src/gpu.c
 @@ -1,3 +1,4 @@
@@ -1647,7 +1647,7 @@ index b2857352..f3484623 100644
  /* Execute shaded textured triangle (GP0 0x34-0x37) */
  static void gp0_exec_shaded_textured_tri(void) {
      int semi_trans = (gp0_cmd_buf[0] >> 25) & 1;
-@@ -4283,7 +4469,8 @@ static void gp0_exec_shaded_textured_tri(void) {
+@@ -4283,17 +4469,28 @@ static void gp0_exec_shaded_textured_tri(void) {
      }
      if (draw_area_out_bbox(vx, vy, 3)) return;
  
@@ -1657,24 +1657,32 @@ index b2857352..f3484623 100644
      if (host_bank && (gr_backend() != GR_BACKEND_OPENGL ||
                        !gl_renderer_select_texture_bank(host_bank))) return;
  
-@@ -4291,9 +4478,14 @@ static void gp0_exec_shaded_textured_tri(void) {
-     prepare_precise_triangle(1, 4, 7,
-                              vx, vy);
-     prepare_texture_triangle(1, 4, 7);
+     gr_set_semi_transparency(semi_trans, (int)semi_transparency);
+-    prepare_precise_triangle(1, 4, 7,
+-                             vx, vy);
+-    prepare_texture_triangle(1, 4, 7);
 -    if (host_bank) {
 +    /* Mod packet arenas carry an exact-position trailer for VRAM-textured
-+     * triangles too (a native scene renderer), not only for host banks. */
++     * triangles too (a native scene renderer), not only for host banks.
++     * With one, the precise position and the perspective are set from it:
++     * the PGXP / GTE lookups for the packet's words are skipped (their
++     * result was overwritten). */
 +    int native_depth = 0;
 +    {
          float q[3], xy[6];
 -        if (mod_texture_packet_precision(gp0_cmd_source_addr, q, xy)) {
-+        if (s_direct_tri ? direct_tri_precision(s_direct_tri, q, xy)
-+                         : mod_texture_packet_precision(gp0_cmd_source_addr, q, xy)) {
++        const int exact = s_direct_tri ? direct_tri_precision(s_direct_tri, q, xy)
++                                       : mod_texture_packet_precision(gp0_cmd_source_addr, q, xy);
++        if (!exact) {
++            prepare_precise_triangle(1, 4, 7, vx, vy);
++            prepare_texture_triangle(1, 4, 7);
++        }
++        if (exact) {
 +            native_depth = s_direct_tri ? s_direct_tri->depth_mode : mod_texture_packet_depth_mode();
              gr_set_precise_triangle(1,
                  (int32_t)((xy[0] + draw_offset_x) * 65536.0f),
                  (int32_t)((xy[1] + draw_offset_y) * 65536.0f),
-@@ -4302,12 +4494,29 @@ static void gp0_exec_shaded_textured_tri(void) {
+@@ -4302,12 +4499,29 @@ static void gp0_exec_shaded_textured_tri(void) {
                  (int32_t)((xy[4] + draw_offset_x) * 65536.0f),
                  (int32_t)((xy[5] + draw_offset_y) * 65536.0f));
              gr_set_perspective_triangle(1, q[0], q[1], q[2]);
@@ -1704,7 +1712,7 @@ index b2857352..f3484623 100644
      if (host_bank) (void)gl_renderer_select_texture_bank(0);
  }
  
-@@ -4708,9 +4917,11 @@ static void gp0_exec_draw_area_tl(void) {
+@@ -4708,9 +4922,11 @@ static void gp0_exec_draw_area_tl(void) {
      uint32_t param = gp0_cmd_buf[0] & 0x00FFFFFFu;
      draw_area_left = param & 0x3FF;
      draw_area_top  = (param >> 10) & 0x3FF;
@@ -1718,7 +1726,7 @@ index b2857352..f3484623 100644
      ws_nw_sync_target();  /* back buffer (draw_area_left) → wide mirror surface */
  }
  
-@@ -4721,9 +4932,11 @@ static void gp0_exec_draw_area_br(void) {
+@@ -4721,9 +4937,11 @@ static void gp0_exec_draw_area_br(void) {
      uint32_t param = gp0_cmd_buf[0] & 0x00FFFFFFu;
      draw_area_right  = param & 0x3FF;
      draw_area_bottom = (param >> 10) & 0x3FF;
@@ -1732,7 +1740,7 @@ index b2857352..f3484623 100644
      ws_nw_sync_target();  /* back buffer (draw_area_left) → wide mirror surface */
  }
  
-@@ -4737,6 +4950,8 @@ static void gp0_exec_draw_offset(void) {
+@@ -4737,6 +4955,8 @@ static void gp0_exec_draw_offset(void) {
      if (draw_offset_y < g_doff_min_this) g_doff_min_this = draw_offset_y;
      if (draw_offset_y > g_doff_max_this) g_doff_max_this = draw_offset_y;
      g_doff_cnt_this++;
@@ -1741,7 +1749,7 @@ index b2857352..f3484623 100644
      /* Native-wide mirrors framebuffer draws into a separate wide surface (canonical
       * VRAM stays faithful); the renderer needs the live draw offset to translate
       * into surface-local coords, so keep gr_set_draw_offset current. */
-@@ -5125,7 +5340,7 @@ void gpu_ws_prepass_linked_list(uint32_t start_addr) {
+@@ -5125,7 +5345,7 @@ void gpu_ws_prepass_linked_list(uint32_t start_addr) {
              ws_ui_prepass_node_count = 0;
              return;
          }
@@ -1750,7 +1758,7 @@ index b2857352..f3484623 100644
          uint32_t num_words = (header >> 24) & 0xFFu;
          if (ws_ui_prepass_node_count >= WS_UI_PREPASS_NODE_MAX) {
              ws_ui_reject.cap++;
-@@ -5136,7 +5351,7 @@ void gpu_ws_prepass_linked_list(uint32_t start_addr) {
+@@ -5136,7 +5356,7 @@ void gpu_ws_prepass_linked_list(uint32_t start_addr) {
          uint32_t payload[255];
          uint32_t first_addr = psx_mod_gpu_dma_resolve_address(addr + 4u);
          for (uint32_t i = 0; i < num_words; i++) {
@@ -1759,7 +1767,7 @@ index b2857352..f3484623 100644
                  first_addr + i * 4u));
          }
          WsUiPrepassNode *node =
-@@ -5152,7 +5367,7 @@ void gpu_ws_prepass_linked_list(uint32_t start_addr) {
+@@ -5152,7 +5372,7 @@ void gpu_ws_prepass_linked_list(uint32_t start_addr) {
                  psx_mod_gpu_dma_resolve_address(addr + 4u);
              uint32_t offset = 0;
              while (offset < num_words) {
@@ -1768,7 +1776,7 @@ index b2857352..f3484623 100644
                      psx_mod_gpu_dma_resolve_address(
                          word_addr + offset * 4u));
                  uint8_t op = (uint8_t)(first >> 24);
-@@ -5164,7 +5379,7 @@ void gpu_ws_prepass_linked_list(uint32_t start_addr) {
+@@ -5164,7 +5384,7 @@ void gpu_ws_prepass_linked_list(uint32_t start_addr) {
                  if (op >= 0xA0u && op <= 0xBFu) break;
                  uint32_t words[12] = {0};
                  for (int i = 0; i < count && i < 12; i++) {
@@ -1777,7 +1785,7 @@ index b2857352..f3484623 100644
                          psx_mod_gpu_dma_resolve_address(
                              word_addr + (offset + (uint32_t)i) * 4u));
                  }
-@@ -5529,6 +5744,33 @@ void gpu_ws_census_set(int on) { ws_census_on = on ? 1 : 0; }
+@@ -5529,21 +5749,80 @@ void gpu_ws_census_set(int on) { ws_census_on = on ? 1 : 0; }
  uint64_t gpu_ws_census_seq(void) { return ws_census_seq; }
  
  /* Execute a fully-collected GP0 command */
@@ -1808,10 +1816,30 @@ index b2857352..f3484623 100644
 +    gp0_cmd_source_addr = save_src;
 +}
 +
++extern int psx_modrb_resim_unseen(void);
++static int gpu_resim_skip(void) {
++    static int s_on = -1;   /* PSX_RESIM_DRAW=1: draw replayed frames (as before) */
++    if (s_on < 0) { const char *e = getenv("PSX_RESIM_DRAW"); s_on = !(e && e[0] == '1'); }
++    return s_on && psx_modrb_resim_unseen();
++}
  static void gp0_execute_command(void) {
      uint8_t opcode = (gp0_cmd_buf[0] >> 24) & 0xFF;
      gp0_opcode_count[opcode]++;
-@@ -5544,6 +5786,18 @@ static void gp0_execute_command(void) {
+-    gp0_ring_record(gp0_cmd_buf, gp0_words_needed);
++#ifndef PSX_NO_DEBUG_TOOLS
++    gp0_ring_record(gp0_cmd_buf, gp0_words_needed);   /* read by the debug server only */
++#endif
+     extern void ws_bg_phase_note(uint32_t op);
+     ws_bg_phase_note(opcode);   /* native-wide 2D-backdrop stretch: background-phase latch */
+ 
+     /* Draw-census: capture every drawing primitive's first vertex + camera. */
+     if (opcode >= 0x20 && opcode <= 0x7F) {
+-        int32_t cvx, cvy;
++#ifndef PSX_NO_DEBUG_TOOLS
++        int32_t cvx, cvy;   /* read by the debug server only */
+         parse_vertex(gp0_cmd_buf[1], &cvx, &cvy);
+         ws_census_record(opcode, cvx, cvy);
++#endif
          ws_note_overhang(opcode);   /* 2D-only-scene classifier world signal */
      }
  
@@ -1827,15 +1855,25 @@ index b2857352..f3484623 100644
 +        (int)(gp0_cmd_buf[2] & 0xFFFFu) == s_hide_tile[2] && (int)(gp0_cmd_buf[2] >> 16) == s_hide_tile[3])
 +        return;
 +
++    /* A plugin's rollback replay (psx_modrb): the frames of it never shown
++     * (psx_modrb_resim_unseen) are drawn again by later frames -- the primitives are not
++     * drawn, only the texture page a textured polygon latches (GPUSTAT) is
++     * kept. Fills, copies, uploads and the environment still run. */
++    if (opcode >= 0x20 && opcode <= 0x7F && gpu_resim_skip()) {
++        if ((opcode & 0xE4u) == 0x24u)
++            set_tpage_from_poly((uint16_t)(gp0_cmd_buf[(opcode & 0x10u) ? 5 : 4] >> 16));
++        return;
++    }
++
      /* Categorize for diagnostics */
      if (opcode <= 0x01) gp0_nop_count++;
      else if (opcode == 0x02) gp0_fill_count++;
-@@ -5553,6 +5807,12 @@ static void gp0_execute_command(void) {
+@@ -5553,6 +5832,12 @@ static void gp0_execute_command(void) {
  
      switch (opcode) {
          case 0x00:
 +            if (s_native_batch_hook && (gp0_cmd_buf[0] & 0x00FFFF00u) == 0x00C0DE00u) {
-+                s_native_batch_hook(gp0_cmd_buf[0] & 0xFFu);
++                if (!gpu_resim_skip()) s_native_batch_hook(gp0_cmd_buf[0] & 0xFFu);
 +                break;
 +            }
 +            gp0_exec_nop();
@@ -1843,7 +1881,7 @@ index b2857352..f3484623 100644
          case 0x01:
              gp0_exec_nop();
              break;
-@@ -5900,11 +6160,13 @@ static void gpu_write_gp0_body(uint32_t val) {
+@@ -5900,11 +6185,13 @@ static void gpu_write_gp0_body(uint32_t val) {
      int word_count = gp0_command_word_count(opcode);
  
      if (word_count == 0) {
@@ -1862,6 +1900,17 @@ index b2857352..f3484623 100644
      }
  
      if (word_count < 0) {
+@@ -5923,8 +6210,10 @@ static void gpu_write_gp0_body(uint32_t val) {
+         /* Record polyline header (variable-length body not captured;
+          * just enough so per-frame stream shows the polyline existed). */
+         gp0_opcode_count[opcode]++;
++#ifndef PSX_NO_DEBUG_TOOLS
+         uint32_t hdr_only[1] = { val };
+         gp0_ring_record(hdr_only, 1);
++#endif
+         return;
+     }
+ 
 diff --git a/runtime/src/gpu_gl_renderer.c b/runtime/src/gpu_gl_renderer.c
 index 44ac6bbb..5c6c12ca 100644
 --- a/runtime/src/gpu_gl_renderer.c
@@ -4514,10 +4563,10 @@ index 4bfe7460..db4365e0 100644
      g_psx_cyc_batch        = 0;
 diff --git a/runtime/src/psx_modrb.c b/runtime/src/psx_modrb.c
 new file mode 100644
-index 00000000..5f4c9e36
+index 00000000..f9d2e112
 --- /dev/null
 +++ b/runtime/src/psx_modrb.c
-@@ -0,0 +1,323 @@
+@@ -0,0 +1,327 @@
 +/*
 + * Rollback for trusted plugins (a game's own online play).
 + *
@@ -4653,6 +4702,10 @@ index 00000000..5f4c9e36
 +
 +int psx_modrb_enabled(void) { return s_on; }
 +int psx_modrb_resimulating(void) { return s_on && (s_resim || s_load_wait); }
++/* A replayed frame whose picture is never shown: all but the last two of a
++ * replay (the frame after a replay shows what the last one drew: double
++ * buffering; one more for a display that lags a frame). */
++int psx_modrb_resim_unseen(void) { return s_on && s_resim && !s_load_wait && s_tick + 2u < s_resim_end; }
 +uint32_t psx_modrb_tick(void) { return s_tick; }
 +void psx_modrb_get_stats(PsxModRbStats* out) { if (out) *out = s_stats; }
 +

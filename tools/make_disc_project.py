@@ -183,6 +183,11 @@ def word_at(us_data, a):
     off = 0x800 + (a - 0x80010000)
     return struct.unpack_from('<I', us_data, off)[0]
 
+def in_spare_ram(a):
+    """The unused RAM right after the EU program, where the plugins keep
+    variables the game's patched code reads (players 3-4: 0x800AA0BC..C9)."""
+    return 0x800AA000 <= (a & 0xFFFFFFFF) < 0x800AA100
+
 def adapt_word(E, Uw, R, mapper):
     """The patch's EU (expected E -> replacement R) carried onto the US word Uw:
     the same change to the US value, a jump to the mapped target, an absolute
@@ -203,7 +208,18 @@ def adapt_word(E, Uw, R, mapper):
     du = s16(Uw & 0xFFFF) - s16(E & 0xFFFF)
     # an address (the value moved with the data) set to a new place far off:
     # absolute; a small change (a stride, a position, a bound) carries over
-    if du and abs(d) > 0x800: return R, 'absolute address kept'
+    if du and abs(d) > 0x800:
+        # an address set to one of the plugins' variables in the spare RAM
+        # after the program (mapped the same way in the plugins): find the
+        # base register value that maps the old EU address onto the US one,
+        # then map the new
+        for B in range(0x80000000, 0x80200000 + 1, 0x10000):
+            t, _ = mapper.map(B + s16(E & 0xFFFF))
+            if t != B + s16(Uw & 0xFFFF): continue
+            n, _ = mapper.map(B + s16(R & 0xFFFF))
+            if n is not None and in_spare_ram(B + s16(R & 0xFFFF)) and -0x8000 <= n - B < 0x8000:
+                return (R & 0xFFFF0000) | ((n - B) & 0xFFFF), 'address mapped (0x%08X)' % n
+        return R, 'absolute address kept'
     return (R & 0xFFFF0000) | ((Uw + d) & 0xFFFF), 'same change (%+d) on the US value' % d
 
 def fix_toml_patches(text, mapper, us_data, report):
@@ -212,6 +228,18 @@ def fix_toml_patches(text, mapper, us_data, report):
         a, E, R = int(m.group(1), 16), int(m.group(2), 16), int(m.group(3), 16)
         Uw = word_at(us_data, a)
         nr, how = adapt_word(E, Uw, R, mapper)
+        if nr is not None and 0x20 <= (R >> 26) <= 0x2E and (how is None or how == 'replacement kept'):
+            # a new load/store of a plugin variable in the spare RAM: its base
+            # from the nearest `lui base` before it, the address mapped
+            rs = (R >> 21) & 31
+            for k in range(1, 17):
+                w = word_at(us_data, a - 4 * k)
+                if (w >> 26) == 0x0F and ((w >> 16) & 31) == rs:
+                    B = (w & 0xFFFF) << 16
+                    t, _ = mapper.map((B + s16(R & 0xFFFF)) & 0xFFFFFFFF)
+                    if t is not None and in_spare_ram(B + s16(R & 0xFFFF)) and -0x8000 <= t - B < 0x8000:
+                        nr, how = (R & 0xFFFF0000) | ((t - B) & 0xFFFF), 'load/store address mapped (0x%08X)' % t
+                    break
         if nr is None:
             report.append('game.toml patch at 0x%08X NOT ADAPTED (%s): EU 0x%08X -> 0x%08X, US 0x%08X' % (a, how, E, R, Uw))
             return m.group(0)

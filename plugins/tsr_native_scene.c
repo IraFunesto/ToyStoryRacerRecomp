@@ -82,7 +82,8 @@ typedef struct {
     uint8_t idx[4];
     uint8_t uv[4][2];
     uint8_t flags, texmap;
-    uint8_t pal;         /* palette: u0/64 + (v0/64)*4 of the stored first UV */
+    uint8_t pal;         /* palette: u0/64 + (v0/64)*4 of the first UV drawn */
+    uint8_t by_blend;    /* opaque, with an edge on a blended face of its object */
 } NFace;
 
 typedef struct {
@@ -226,9 +227,6 @@ static int find_or_load_obj(uint32_t addr) {
             }
             fc->flags = flags;
             fc->texmap = texmap;
-            /* the game (0x80017110): stored first UV pair, before the
-             * triangle shift below */
-            fc->pal = (uint8_t)((fc->uv[0][0] >> 6) + (fc->uv[0][1] >> 6) * 4);
             if (flags & 1u) {     /* triangle: vertices p1..p3, UVs of p2..p4 */
                 fc->n = 3;
                 for (int k = 0; k < 3; k++) {
@@ -238,12 +236,37 @@ static int find_or_load_obj(uint32_t addr) {
             } else {
                 fc->n = 4;
             }
+            /* The game's palette: the first UV pair the face is drawn with
+             * (quad renderers read face +4, e.g. 0x80017104; triangle ones
+             * face +6, e.g. 0x80013A74), u/64 + (v/64)*4, in every scenery
+             * renderer, not the corner nearest the page origin. */
+            fc->pal = (uint8_t)((fc->uv[0][0] >> 6) + (fc->uv[0][1] >> 6) * 4);
             int bad = 0;
             for (int k = 0; k < fc->n; k++) if (fc->idx[k] >= n) bad = 1;
             if (bad) s_nfaces--;
         }
     }
     o->nfaces = s_nfaces - o->first_face;
+    /* Opaque faces sharing an edge with a blended face (the sand that
+     * fades into the snow, the grass over the mud's edge): their underlay
+     * would show under that face, where only lower ground lies, and the
+     * blend over it drew a bright line along the edge. */
+#define TSR_BLENDED(fl) (((((uint32_t)(fl) & 0x60u) + 0x20u) & 0x60u) != 0u)
+    for (int a = o->first_face; a < s_nfaces; a++) {
+        NFace *fa = &s_faces[a];
+        fa->by_blend = 0;
+        if (TSR_BLENDED(fa->flags)) continue;
+        for (int b = o->first_face; b < s_nfaces && !fa->by_blend; b++) {
+            const NFace *fb = &s_faces[b];
+            if (!TSR_BLENDED(fb->flags)) continue;
+            int shared = 0;
+            for (int i = 0; i < fa->n; i++)
+                for (int j = 0; j < fb->n; j++)
+                    if (fa->idx[i] == fb->idx[j]) { shared++; break; }
+            if (shared >= 2) fa->by_blend = 1;
+        }
+    }
+#undef TSR_BLENDED
     return s_nobjs++;
 }
 
@@ -343,6 +366,7 @@ static unsigned s_under_rule;
 static unsigned s_split_rule;    /* debug +26: 1 no shade split, 2 no near-crossing depth split, 4 no other depth split */    /* debug +25: 1 underlay only on unsplit polygons */
 static uint32_t s_vb_tris;       /* triangles since the last VBlank (debug +28) */
 static int      s_underlay_on = 1;   /* crack underlay: races only (menu characters are scenery) */
+static int      s_menu_two_sided;    /* character select: scenery faces drawn from both sides */
 static int      s_far_reject;
 static int      s_early_opaque = 1;   /* opaque native faces first (debug +42 = 1: off) */
 static int      s_ztab_half;     /* models: depth table indexed by halfword */
@@ -632,8 +656,21 @@ static PSXModNativeTri *direct_tri_alloc(Ctx *c, uint32_t ot_entry) {
     return &s_dt[buf][s_dt_n[buf]++];
 }
 
+/* A rollback's replayed frames that are never shown (all but the last two):
+ * their faces are not built (nothing the game reads depends on them; the
+ * GPU skips drawing them too). */
+extern int psx_modrb_resim_unseen(void);
+static int s_resim_draw = -1;   /* test (TSR_RESIM_DRAW=1): draw replayed frames as before */
+static int resim_skip(void) {
+    if (s_resim_draw < 0) { const char *e = getenv("TSR_RESIM_DRAW"); s_resim_draw = e && e[0] == '1'; }
+    return !s_resim_draw && psx_modrb_resim_unseen();
+}
+
+static int s_scenery_face;   /* emit_item: the face being drawn is scenery */
+static int s_face_by_blend;  /* emit_item: ... and borders a blended face (no underlay) */
 static void emit_tri(Ctx *c, const NVert *a, const NVert *b, const NVert *d,
                      uint32_t cmd, uint16_t clut, uint16_t tpage, uint32_t ot_entry, int depth) {
+    if (depth == 0 && resim_skip()) return;
     const int qm = s_qm.on && (cmd & 0xFCu) != 0x30u;
     const uint32_t exact_bytes = qm ? PACKET_QM_BYTES : PACKET_BYTES;
     if (c->out_used + exact_bytes > c->out_cap) return;
@@ -697,9 +734,19 @@ static void emit_tri(Ctx *c, const NVert *a, const NVert *b, const NVert *d,
     int under = 0;
     float ux[3], uy[3];
     float area = (sx[1] - sx[0]) * (sy[2] - sy[0]) - (sy[1] - sy[0]) * (sx[2] - sx[0]);
-    if (cmd == 0x34u && !s_no_expand && !s_ztab_half && s_underlay_on && !((s_under_rule & 1u) && s_poly_depth) && c->out_used + 2u * exact_bytes <= c->out_cap) {
+    if (cmd == 0x34u && !s_no_expand && !s_ztab_half && s_underlay_on && !s_face_by_blend && !((s_under_rule & 1u) && s_poly_depth) && c->out_used + 2u * exact_bytes <= c->out_cap) {
         const float d = 0.4f;
-        if (fabsf(area) > 1e-4f) {
+        /* A face seen edge on (the top of a low wall at the camera's height)
+         * is a sliver under a pixel thick: its underlay, pushed out on both
+         * sides, drew a line of stray texels across everything behind it,
+         * coming and going with the camera. Slivers get none. */
+        float lmax = 0.0f;
+        for (int i = 0; i < 3; i++) {
+            int j = (i + 1) % 3;
+            float ex = sx[j] - sx[i], ey = sy[j] - sy[i], l = ex * ex + ey * ey;
+            if (l > lmax) lmax = l;
+        }
+        if (fabsf(area) > 1e-4f && fabsf(area) >= sqrtf(lmax)) {
             float sgn = area > 0.0f ? 1.0f : -1.0f, nx[3], ny[3];
             for (int i = 0; i < 3; i++) {     /* outward normal of edge i -> i+1 */
                 int j = (i + 1) % 3;
@@ -737,6 +784,18 @@ static void emit_tri(Ctx *c, const NVert *a, const NVert *b, const NVert *d,
     }
     /* the depth weights the renderer interpolates with (near/z, with the
      * slot nudge, at most 1) */
+    /* Blended scenery faces are often decals laid over the ground (the
+     * grass that fades over the mud's edge, additive): the game paints them
+     * after the ground in its OT, but some lie a hair below it, and the
+     * native depth hid them (a hard grass edge and the mud's own fade to
+     * black showing). Lift them nearer by a few world units, more far away
+     * where the depth is coarser, a uniform scale of the triangle's
+     * weights (the perspective is unchanged). */
+    if ((cmd & 0xFEu) == 0x36u && s_scenery_face) {
+        float zmn = fminf(v[0]->z, fminf(v[1]->z, v[2]->z));
+        const float lift = 8.0f + 0.005f * zmn;
+        slot_nudge *= zmn > 2.0f * lift ? zmn / (zmn - lift) : 2.0f;
+    }
     float qa[3];
     for (int i = 0; i < 3; i++) {
         qa[i] = q[i] * NEAR_Z * s_qmul * slot_nudge;
@@ -772,7 +831,11 @@ static void emit_tri(Ctx *c, const NVert *a, const NVert *b, const NVert *d,
         const float *px = pass ? sx : ux, *py = pass ? sy : uy;
         const NVert *pv[3] = { pass ? v[0] : &uvert[0], pass ? v[1] : &uvert[1], pass ? v[2] : &uvert[2] };
         const float *pq = pass ? qa : uqa;
-        const float qs = pass ? 1.0f : 0.997f;   /* underlay: a hair farther */
+        /* underlay: a little farther. 3%: at 0.3% (and still faintly at 1%)
+         * the underlay of the grass along the mud's edge, which lies a hair
+         * below it, won over the mud there: a dashed dark/light line along
+         * the edge that came and went with the camera. */
+        const float qs = pass ? 1.0f : 0.97f;
         if (early && s_direct && !s_dbg_nosuffix) {
             PSXModNativeTri *t = direct_tri_alloc(c, ot_entry);
             if (t) {
@@ -1145,6 +1208,13 @@ static uint32_t s_view_marker[4], s_view_marker_entry[4], s_view_marker_prev[4];
 
 static void emit_view_start_marker(Ctx *c, int slot) {
     if (slot >= 0 && slot < 4) s_view_marker[slot] = 0;
+    /* A view starts in this OT: the next direct face opens a new run with its
+     * GP0 word linked here. When the game throws a frame away and builds it
+     * again from a cleared OT (the race-end camera cuts) the buffer's last
+     * run is for the same slot: carrying on with it linked nothing into the
+     * new OT, and every opaque scenery face was missing for that frame (the
+     * HUD over black). */
+    if (s_last_buf >= 0 && s_last_buf <= 1) s_dr_cur[s_last_buf] = -1;
     if (s_no_depth || c->out_used + PACKET_BYTES > c->out_cap) return;
     uint32_t ot_entry = c->marker_entry;
     uint8_t *pk = c->out + c->out_used;
@@ -1226,6 +1296,7 @@ static int view_start_needed(uint32_t ot, int *slot) {
  * one face (3 or 4 cyclic camera-space vertices). */
 static void emit_face(Ctx *c, NVert *poly, int n, uint8_t flags, uint8_t texmap,
                       const uint8_t (*uv)[2], uint32_t zt) {
+    if (resim_skip()) return;
     float zsum = 0.0f;
     int any = 0;
     for (int k = 0; k < n; k++) { zsum += poly[k].z; if (poly[k].z >= s_near) any = 1; }
@@ -1502,6 +1573,7 @@ static void emit_sprites(Ctx *c, const NItem *it) {
 
 /* One natively drawn section (mesh or sprite group). */
 static void emit_item(Ctx *c, const NItem *it) {
+    if (resim_skip()) return;
     const NObj *o = it->kind ? NULL : &s_objs[it->obj];
     /* bounding sphere in camera space */
     float dx = it->cx - c->cam[0], dy = it->cy - c->cam[1], dz = it->cz - c->cam[2];
@@ -1562,8 +1634,17 @@ static void emit_item(Ctx *c, const NItem *it) {
             pv->u = f->uv[k][0]; pv->v = f->uv[k][1];
             if (s_false_colour) false_colour(pv, s_false_colour == 2 ? fi : it->sec);
         }
-        s_pal_scenery = (f->flags & 0x1Fu) == 0u ? f->pal : -1;   /* renderer type 0 (0x80016DFC) */
-        emit_face(c, poly, f->n, f->flags, f->texmap, f->uv, zt);
+        /* every scenery renderer applies the face's palette (0x80013A70..,
+         * 0x80016BA0.., 0x80017100..): a face straddling a 64-texel line
+         * (Mr Potato Head's moustache in the character select) took the
+         * neighbouring palette from the smallest-uv guess */
+        s_pal_scenery = (f->flags & 0x10u) == 0u ? f->pal : -1;
+        s_scenery_face = 1;
+        s_face_by_blend = f->by_blend;
+        emit_face(c, poly, f->n, s_menu_two_sided ? (uint8_t)(f->flags | 2u) : f->flags,
+                  f->texmap, f->uv, zt);
+        s_scenery_face = 0;
+        s_face_by_blend = 0;
         s_pal_scenery = -1;
     }
 }
@@ -2330,6 +2411,12 @@ static void section_draw_impl(struct CPUState *cpu, uint32_t address) {
      * camera path is set. (The game stage stays 38 back in the menus after
      * a race.) */
     s_underlay_on = g_tsr_racing || rd32(PREVIEW_PATH) != 0u;
+    /* The character select's toys have single-sided open shells (the lower
+     * side of Woody's hat brim): seen from the right the brim shows the
+     * window through it, on the PS1 too. With the native depth buffer the
+     * back faces of closed shapes stay hidden, so draw them all two-sided
+     * there (stage 18 in the menus). */
+    s_menu_two_sided = !s_underlay_on && rd32(0x800AA00Cu) == 18u;
     /* A new game frame starts building when the double buffer flips; each
      * view (one per player) has its own OT. */
     int buf = frame_buffer_begin();
@@ -2646,6 +2733,13 @@ static void sprite_list_impl(struct CPUState *cpu, uint32_t address) {
     int buf = billboard_begin(&c, cpu, M, &zsf4, &sunit);
     if (buf < 0) return;
     int s2 = (int16_t)rd16(0x800A9806u);
+    /* not in a race: the track preview path stays set for a few frames
+     * back in the level select (also its photos follow the game order) */
+    const int menu_order = !g_tsr_racing &&
+                           !(s_debug_mode_addr && rd8(s_debug_mode_addr + 53u) == 1u);
+    /* list order across the frame's calls (one per view / sprite batch) */
+    static uint32_t s_order_frame, s_order_n;
+    if (s_order_frame != s_frame) { s_order_frame = s_frame; s_order_n = 0; }
 
     for (int i = 0; i < count && i < 4096; i++) {
         uint32_t e = list + (uint32_t)i * 28u;
@@ -2718,6 +2812,23 @@ static void sprite_list_impl(struct CPUState *cpu, uint32_t address) {
         int idx = otz + bias;
         if (idx < 0) idx = 0;
         if ((uint32_t)idx >= c.zfar) continue;
+        /* Menus (the level select's photo stacks): the sprites are a flat
+         * layer (one centre depth, one OT entry) that the game draws over its
+         * dresser, stacked by list order (the entry added first is drawn
+         * last: a photo over its frame, an icon over its paper). With their
+         * own depths the nearly coplanar photos swapped, and while the camera
+         * moved back in after a level preview the native dresser cut through
+         * them (they flickered). Move them in front of the scene, near the
+         * camera (the screen image is unchanged), earlier entries a step the
+         * depth buffer resolves nearer (2e-6 tied a photo with its frame now
+         * and then); the step counts across the frame's calls. */
+        if (menu_order) {
+            if (s_order_n < 400u) s_order_n++;
+            const float zt = 2.0f * s_near * (1.0f + 1e-4f * (float)s_order_n);
+            const float f = zt / v[0].z;
+            if (f > 0.0f && f < 1.0f)
+                for (int k = 0; k < 4; k++) { v[k].x *= f; v[k].y *= f; v[k].z *= f; }
+        }
         uint32_t w16 = rd32(e + 16u);
         billboard_quad(&c, v, code, (uint16_t)(w16 & 0xFFFFu), (uint16_t)(w16 >> 16),
                        c.ot + rd16(c.ztab + (uint32_t)idx * 2u));

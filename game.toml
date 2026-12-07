@@ -46,7 +46,7 @@ known_crc32 = [
 # (tsr_native_scene.c). The camera's matrix builder 0x8004010C: the camera
 # angles worked out again without rounding; the path point 0x8007BCC4 of the
 # pre-race flight without its 1/64-segment steps (tsr_native_scene.c).
-mod_function_entry_funcs = ["0x80063D10", "0x80073BC0", "0x800667E8", "0x8006E63C", "0x80038364", "0x80039E30", "0x8004DE64", "0x80043538", "0x80011568", "0x80010000", "0x8002207C", "0x8002274C", "0x80023F58", "0x80024568", "0x80012040", "0x80033A84", "0x800723A0", "0x8004E28C", "0x8004DB54", "0x80011C18",
+mod_function_entry_funcs = ["0x80063D10", "0x8007EFFC", "0x800525B8", "0x80034E04", "0x80073BC0", "0x800667E8", "0x8006E63C", "0x80038364", "0x80039E30", "0x8004DE64", "0x80043538", "0x80011568", "0x80010000", "0x8002207C", "0x8002274C", "0x80023F58", "0x80024568", "0x80012040", "0x80033A84", "0x800723A0", "0x8004E28C", "0x8004DB54", "0x80011C18",
   "0x80096168", "0x80099428", "0x80099DE8", "0x80099F84", "0x80061F44",
   "0x80011058", "0x80054558", "0x80054FD0", "0x80055A24", "0x8004010C", "0x800861CC", "0x8005E638",
   "0x8007BCC4"]
@@ -128,7 +128,8 @@ screen_x_sites = [
 clip_edge_x_load_sites = [
   "0x80042420", "0x80042438", "0x8004FCB4", "0x8004FD0C", "0x800512C0", "0x80051318",
   "0x80051810", "0x80051854", "0x800531E4", "0x8005323C", "0x800553FC", "0x80055454",
-  "0x80055F00", "0x80055F58"
+  "0x80055F00", "0x80055F58",
+  "0x80079564", "0x80079578"
 ]
 clip_edge_width = 511
 
@@ -1694,3 +1695,24 @@ address = "0x80067460"
 expected = "0x806397E4"
 replacement = "0x8063A0C0"
 note = "human karts: engine sound (players 3-4 too; their sound keys remapped by tsr_online.c)"
+
+[[recompiler.patch]]
+id = "humans-80072E10"
+address = "0x80072E10"
+expected = "0x804297E4"
+replacement = "0x8042A0C0"
+note = "human karts: race end: count the human karts' finishes (players 3-4 too)"
+
+[[recompiler.patch]]
+id = "humans-80072EAC"
+address = "0x80072EAC"
+expected = "0x804297E4"
+replacement = "0x8042A0C0"
+note = "human karts: race end: loop over the human karts"
+
+[[recompiler.patch]]
+id = "humans-80072F64"
+address = "0x80072F64"
+expected = "0x804297E4"
+replacement = "0x8042A0C0"
+note = "human karts: race end: all human karts finished (players 3-4 too)"
