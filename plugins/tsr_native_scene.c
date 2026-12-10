@@ -502,6 +502,8 @@ typedef struct {
     uint32_t zbias[16];
     int rect_on;         /* reject faces wholly outside the area's screen rect */
     float rx0, ry0, rx1, ry1;
+    int vb_on;           /* the scenery: items and faces wholly outside the view culled */
+    float vx0, vy0, vx1, vy1;   /* the view's screen area (projected coordinates) */
     uint32_t marker_entry;   /* OT slot of the view's depth-clear marker */
     uint32_t bank;       /* host texture bank for the next packets (0 = VRAM) */
     uint32_t uvlim;      /* the polygon's sampled texels lo_u lo_v hi_u hi_v (0 = none) */
@@ -1313,7 +1315,7 @@ static void emit_face(Ctx *c, NVert *poly, int n, uint8_t flags, uint8_t texmap,
      * rect (the doorway they are seen through): a face wholly to one side of
      * it is rejected (object renderers, clip rect at 0x1F800060). Faces
      * reaching behind the near plane are kept. */
-    if (c->rect_on) {
+    if (c->rect_on || c->vb_on) {
         float minx = 1e30f, maxx = -1e30f, miny = 1e30f, maxy = -1e30f;
         int behind = 0;
         for (int k = 0; k < n && !behind; k++) {
@@ -1323,7 +1325,9 @@ static void emit_face(Ctx *c, NVert *poly, int n, uint8_t flags, uint8_t texmap,
             if (px < minx) minx = px; if (px > maxx) maxx = px;
             if (py < miny) miny = py; if (py > maxy) maxy = py;
         }
-        if (!behind && (maxx < c->rx0 || minx >= c->rx1 || maxy < c->ry0 || miny >= c->ry1)) return;
+        if (!behind && c->rect_on && (maxx < c->rx0 || minx >= c->rx1 || maxy < c->ry0 || miny >= c->ry1)) return;
+        /* wholly outside the view (a pixel's leeway) */
+        if (!behind && c->vb_on && (maxx < c->vx0 - 1.0f || minx > c->vx1 + 1.0f || maxy < c->vy0 - 1.0f || miny > c->vy1 + 1.0f)) return;
     }
     /* blend bits go straight into the tpage; the packet is semi-
      * transparent unless both bits are set (0x60 = opaque). */
@@ -1584,10 +1588,13 @@ static void emit_item(Ctx *c, const NItem *it) {
     float sx = c->m[0] * dx + c->m[1] * dy + c->m[2] * dz;
     float sy = c->m[3] * dx + c->m[4] * dy + c->m[5] * dz;
     if (sz + r > 0.0f) {
-        if (c->h * (sx - r) > (GUARD_X1 - c->ofx) * (sz + r)) return;
-        if (c->h * (sx + r) < (GUARD_X0 - c->ofx) * (sz + r)) return;
-        if (c->h * (sy - r) > (GUARD_Y1 - c->ofy) * (sz + r)) return;
-        if (c->h * (sy + r) < (GUARD_Y0 - c->ofy) * (sz + r)) return;
+        /* the view's area, a little wider (else the guard band) */
+        const float x0 = c->vb_on ? c->vx0 - 16.0f : GUARD_X0, x1 = c->vb_on ? c->vx1 + 16.0f : GUARD_X1;
+        const float y0 = c->vb_on ? c->vy0 - 16.0f : GUARD_Y0, y1 = c->vb_on ? c->vy1 + 16.0f : GUARD_Y1;
+        if (c->h * (sx - r) > (x1 - c->ofx) * (sz + r)) return;
+        if (c->h * (sx + r) < (x0 - c->ofx) * (sz + r)) return;
+        if (c->h * (sy - r) > (y1 - c->ofy) * (sz + r)) return;
+        if (c->h * (sy + r) < (y0 - c->ofy) * (sz + r)) return;
     }
     if (it->kind) { emit_sprites(c, it); return; }
     /* combined object -> camera transform */
@@ -1794,7 +1801,13 @@ typedef struct {
     float k[9], m[9];     /* this frame's correction and exact matrix */
     int16_t g16[9];       /* the game's camera matrix this frame */
 } CamEase;
-static CamEase s_ease[4];
+#define N_EASE 6
+static CamEase s_ease[N_EASE];
+/* The camera an ease follows is told by its address; a view drawn by a plugin
+ * from a borrowed camera slot (local players 3-4, tsr_online.c) names its own. */
+static uint32_t s_cam_key;
+void tsr_native_scene_camera_key(uint32_t key) { s_cam_key = key; }
+static uint32_t cam_key(uint32_t cam) { return s_cam_key ? s_cam_key : cam; }
 static float s_camk[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
 static float s_camm[9];
 static int16_t s_camg[9];
@@ -1838,12 +1851,12 @@ static void camera_ease_update(void) {
         return;
     }
     CamEase *e = NULL;
-    for (int i = 0; i < 4 && !e; i++) if (s_ease[i].cam == cam) e = &s_ease[i];
+    for (int i = 0; i < N_EASE && !e; i++) if (s_ease[i].cam == cam_key(cam)) e = &s_ease[i];
     if (!e) {
         e = &s_ease[0];
-        for (int i = 1; i < 4; i++) if (s_ease[i].frame < e->frame) e = &s_ease[i];
+        for (int i = 1; i < N_EASE; i++) if (s_ease[i].frame < e->frame) e = &s_ease[i];
         memset(e, 0, sizeof *e);
-        e->cam = cam;
+        e->cam = cam_key(cam);
         for (int k = 0; k < 3; k++) {
             e->game[k] = (int16_t)rd16(cam + 96u + (uint32_t)k * 2u);
             e->eased[k] = (float)e->game[k];
@@ -2003,12 +2016,12 @@ void tsr_native_camera_update(struct CPUState *cpu, uint32_t address) {
     uint32_t cam = cpu->gpr[7], sp = cpu->gpr[29];
     if ((cam & 0xFF800000u) != 0x80000000u || (sp & 0xFF800000u) != 0x80000000u) return;
     CamEase *e = NULL;
-    for (int i = 0; i < 4 && !e; i++) if (s_ease[i].cam == cam) e = &s_ease[i];
+    for (int i = 0; i < N_EASE && !e; i++) if (s_ease[i].cam == cam_key(cam)) e = &s_ease[i];
     if (!e) {
         e = &s_ease[0];
-        for (int i = 1; i < 4; i++) if (s_ease[i].frame < e->frame) e = &s_ease[i];
+        for (int i = 1; i < N_EASE; i++) if (s_ease[i].frame < e->frame) e = &s_ease[i];
         memset(e, 0, sizeof *e);
-        e->cam = cam;
+        e->cam = cam_key(cam);
         for (int k = 0; k < 3; k++) {
             e->game[k] = (int16_t)rd16(cam + 96u + (uint32_t)k * 2u);
             e->eased[k] = (float)e->game[k];
@@ -2451,6 +2464,21 @@ static void section_draw_impl(struct CPUState *cpu, uint32_t address) {
     c.ofx = (float)(int32_t)cpu->gte_ctrl[24] / 65536.0f;
     c.ofy = (float)(int32_t)cpu->gte_ctrl[25] / 65536.0f;
     if (c.h <= 0.0f) return;
+    {   /* The view's own part of the screen (projected coordinates, the
+         * widescreen margins included): the whole screen, its top or bottom
+         * half (two players) or a quarter (local players 3-4), told by the
+         * projection centre. Scenery wholly outside it is neither
+         * transformed nor sent: a quarter's view no longer pays for the
+         * geometry of the whole screen's guard band. */
+        const float m = (float)psx_mod_widescreen_x_margin();
+        /* (the screen's height from the centre: 256 lines PAL, 240 NTSC) */
+        c.vx0 = -m; c.vx1 = 512.0f + m; c.vy0 = 0.0f; c.vy1 = 2.0f * c.ofy;
+        if (c.ofx < 256.0f - 64.0f) c.vx1 = 256.0f;
+        else if (c.ofx > 256.0f + 64.0f) c.vx0 = 256.0f;
+        if (c.ofy < 128.0f - 32.0f) c.vy1 = 2.0f * c.ofy;                      /* top half */
+        else if (c.ofy > 128.0f + 32.0f) { c.vy0 = c.ofy * (2.0f / 3.0f); c.vy1 = c.ofy * (4.0f / 3.0f); }   /* bottom half */
+        c.vb_on = !(s_debug_mode_addr && rd8(s_debug_mode_addr + 60u) == 1u);   /* debug +60 = 1: off */
+    }
     c.ot = ot;
     c.ztab = rd32(ZTAB_PTR);
     c.zfar = rd32(ZFAR_VAR);
@@ -2734,8 +2762,11 @@ static void sprite_list_impl(struct CPUState *cpu, uint32_t address) {
     if (buf < 0) return;
     int s2 = (int16_t)rd16(0x800A9806u);
     /* not in a race: the track preview path stays set for a few frames
-     * back in the level select (also its photos follow the game order) */
-    const int menu_order = !g_tsr_racing &&
+     * back in the level select (also its photos follow the game order).
+     * Only in the menus' house (level 18): on a track before the race bar
+     * shows (the camera's flight to the start, the demo, which never shows
+     * it) the karts' wheels and the batteries were drawn over everything. */
+    const int menu_order = !g_tsr_racing && rd32(0x800AA00Cu) == 18u &&
                            !(s_debug_mode_addr && rd8(s_debug_mode_addr + 53u) == 1u);
     /* list order across the frame's calls (one per view / sprite batch) */
     static uint32_t s_order_frame, s_order_n;

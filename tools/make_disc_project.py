@@ -48,6 +48,12 @@ VARIANTS = {
             0x80036554: 0x8003639C, 0x800365EC: 0x8003642C, 0x800366A0: 0x800364DC,
             # the "1 PLAYER" row of the six languages' table (online menu)
             0x8009DF00: 0x8009D4F4,
+            # the prompt's CANCEL (players 3-4's confirmed prompt)
+            0x8009D5D0: 0x8009CBC4,
+            # the "2 PLAYERS" row (main menu: 2-4 players on this PC)
+            0x8009DF18: 0x8009D50C,
+            # the characters' names, six pointers per character
+            0x8009D1B0: 0x8009C7A4,
         },
         # code with no twin: a value no return address can have (ra checks)
         'no_twin': {0x8003D494},
@@ -58,7 +64,8 @@ VARIANTS = {
         'voices_note': "this disc has French and German voices. English voices come from the American disc, Italian, "
                        "Spanish (in part) and Dutch from the European Es, It, Nl disc, when they are installed too "
                        "(otherwise English voices if there, else the disc's own).",
-        'fixed': {}, 'no_twin': set(),
+        # the "2 PLAYERS" row; the characters' names (six pointers each)
+        'fixed': {0x8009DF18: 0x8009DE44, 0x8009D1B0: 0x8009D0DC}, 'no_twin': set(),
     },
 }
 
@@ -222,13 +229,35 @@ def adapt_word(E, Uw, R, mapper):
         return R, 'absolute address kept'
     return (R & 0xFFFF0000) | ((Uw + d) & 0xFFFF), 'same change (%+d) on the US value' % d
 
+EU_DATA = [None]   # the European program (set by main / the sync tools)
+
+def program_gp(data):
+    """gp as the program's start sets it: lui gp, hi then addiu gp, gp, lo"""
+    for off in range(0x800, len(data) - 8, 4):
+        w = struct.unpack_from('<I', data, off)[0]
+        if (w >> 16) == 0x3C1C:
+            w2 = struct.unpack_from('<I', data, off + 4)[0]
+            if (w2 >> 16) == 0x279C:
+                return (((w & 0xFFFF) << 16) + s16(w2 & 0xFFFF)) & 0xFFFFFFFF
+    raise SystemExit('no gp set-up found')
+
 def fix_toml_patches(text, mapper, us_data, report):
     """[[recompiler.patch]]: expected/replacement re-based on the US word"""
     def sub(m):
         a, E, R = int(m.group(1), 16), int(m.group(2), 16), int(m.group(3), 16)
         Uw = word_at(us_data, a)
         nr, how = adapt_word(E, Uw, R, mapper)
-        if nr is not None and 0x20 <= (R >> 26) <= 0x2E and (how is None or how == 'replacement kept'):
+        if nr is not None and 0x20 <= (R >> 26) <= 0x2E and ((R >> 21) & 31) == 28 and (how is None or how == 'replacement kept'):
+            # a new load/store relative to gp: the programs' gp and their
+            # variables' gp offsets differ, so the EU address is mapped and
+            # made relative to this program's gp
+            eu_gp, us_gp = program_gp(EU_DATA[0]), program_gp(us_data)
+            t, _ = mapper.map((eu_gp + s16(R & 0xFFFF)) & 0xFFFFFFFF)
+            if t is not None and -0x8000 <= t - us_gp < 0x8000:
+                nr, how = (R & 0xFFFF0000) | ((t - us_gp) & 0xFFFF), 'gp-relative address mapped (0x%08X)' % t
+            else:
+                nr, how = None, 'gp-relative address not mapped'
+        elif nr is not None and 0x20 <= (R >> 26) <= 0x2E and (how is None or how == 'replacement kept'):
             # a new load/store of a plugin variable in the spare RAM: its base
             # from the nearest `lui base` before it, the address mapped
             rs = (R >> 21) & 31
@@ -440,6 +469,7 @@ def main():
         json.dump(build_map(eu_exe, args.exe), open(map_file, 'w'))
     mapper = Mapper(json.load(open(map_file)))
     us_data = open(args.exe, 'rb').read()
+    EU_DATA[0] = open(eu_exe, 'rb').read()
     out = os.path.abspath(args.out)
     os.makedirs(out, exist_ok=True)
     report = []
@@ -514,12 +544,15 @@ def us_game_toml(text, probe_dir, title):
         m = re.search(r'(?ms)^\[%s\]\n.*?(?=^\[|\Z)' % re.escape(name), t)
         return m.group(0) if m else None
     # identity from the probe: [game], [prepare_disc], the netplay fingerprint
+    # (the player count stays this project's: local 3-4 players)
+    pl = re.search(r'(?m)^players = \d+', text)
     for name in ('game', 'prepare_disc'):
         new = section(p, name)
         if new: text = text.replace(section(text, name), new.rstrip('\n') + '\n\n')
     fp = re.search(r'required_disc_fp = "([0-9a-f]+)"', p)
     if fp: text = re.sub(r'required_disc_fp = "[0-9a-f]+"', 'required_disc_fp = "%s"' % fp.group(1), text)
     text = re.sub(r'window_title = "[^"]*"', 'window_title = "%s"' % title, text)
+    if pl: text = re.sub(r'(?m)^players = \d+', pl.group(0), text, count=1)
     return text
 
 if __name__ == '__main__':

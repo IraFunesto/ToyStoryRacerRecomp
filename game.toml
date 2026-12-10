@@ -6,7 +6,9 @@ disc_serials = ["SLES-03398"]
 
 name = "Disney-Pixar Toy Story Racer (Europe) (Es,It,Nl)"
 id = "SLES-03398"
-players = 2
+# players 3-4: the online plugin (their controllers in the launcher; the game
+# itself keeps two ports, see psx_mod_set_offline_port_ceiling)
+players = 4
 exe = "disc/SLES_033.98"
 load_address = "0x80010000"
 entry_pc = "0x8008819C"
@@ -46,10 +48,15 @@ known_crc32 = [
 # (tsr_native_scene.c). The camera's matrix builder 0x8004010C: the camera
 # angles worked out again without rounding; the path point 0x8007BCC4 of the
 # pre-race flight without its 1/64-segment steps (tsr_native_scene.c).
-mod_function_entry_funcs = ["0x80063D10", "0x8007EFFC", "0x800525B8", "0x80034E04", "0x80073BC0", "0x800667E8", "0x8006E63C", "0x80038364", "0x80039E30", "0x8004DE64", "0x80043538", "0x80011568", "0x80010000", "0x8002207C", "0x8002274C", "0x80023F58", "0x80024568", "0x80012040", "0x80033A84", "0x800723A0", "0x8004E28C", "0x8004DB54", "0x80011C18",
+# The sections' view-cache allocator 0x80040A8C: players 3-4's passes take
+# their blocks from a scratch area (plugins/tsr_online.c).
+mod_function_entry_funcs = ["0x8006F8CC", "0x8006F9BC", "0x800740A8", "0x8006F6F0", "0x8006B248", "0x80063D10", "0x8007EFFC", "0x800525B8", "0x80034E04", "0x80073BC0", "0x800667E8", "0x8006E63C", "0x80038364", "0x80039E30", "0x8004DE64", "0x80043538", "0x80011568", "0x80010000", "0x8002207C", "0x8002274C", "0x80023F58", "0x80024568", "0x80012040", "0x80033A84", "0x800723A0", "0x8004E28C", "0x8004DB54", "0x80011C18",
   "0x80096168", "0x80099428", "0x80099DE8", "0x80099F84", "0x80061F44",
   "0x80011058", "0x80054558", "0x80054FD0", "0x80055A24", "0x8004010C", "0x800861CC", "0x8005E638",
-  "0x8007BCC4"]
+  "0x8007BCC4",
+  "0x80072BE4", "0x8004820C", "0x80089168", "0x800124B4", "0x80063650",
+  "0x80052D54",
+  "0x80040A8C"]
 bios_config = "psxrecomp/bios/SCPH1001.toml"
 seeds = "seeds/ghidra_funcs.txt"
 out_dir = "generated"
@@ -1704,6 +1711,27 @@ replacement = "0x8042A0C0"
 note = "human karts: race end: count the human karts' finishes (players 3-4 too)"
 
 [[recompiler.patch]]
+id = "humans-80038418"
+address = "0x80038418"
+expected = "0x804297E4"
+replacement = "0x8042A0C0"
+note = "human karts: the rope's lap flag and position: players 3-4 too (index test)"
+
+[[recompiler.patch]]
+id = "humans-80038448"
+address = "0x80038448"
+expected = "0x804297E4"
+replacement = "0x8042A0C0"
+note = "human karts: the rope's lap flag and position: players 3-4 too"
+
+[[recompiler.patch]]
+id = "humans-80039B28"
+address = "0x80039B28"
+expected = "0x806397E4"
+replacement = "0x8063A0C0"
+note = "human karts: the rope's per-player part: players 3-4 too"
+
+[[recompiler.patch]]
 id = "humans-80072EAC"
 address = "0x80072EAC"
 expected = "0x804297E4"
@@ -1716,3 +1744,324 @@ address = "0x80072F64"
 expected = "0x804297E4"
 replacement = "0x8042A0C0"
 note = "human karts: race end: all human karts finished (players 3-4 too)"
+
+# Character select, two players: moving the cursor skipped the place the
+# other player's cursor was on, so one could not pass over the other's
+# character (with players 3-4 online, those got pushed along too). Never skip
+# it: any player can stand on any character; only confirming one another
+# player confirmed is refused (0x8006F8CC, and the online plugin for players
+# 3-4).
+[[recompiler.patch]]
+id = "charsel-noskip-left-8006F0B4"
+address = "0x8006F0B4"
+expected = "0x10C7FFE7"
+replacement = "0x00000000"
+note = "nop  (was beq a2,a3: two players: skip the other's cursor place, left)"
+
+[[recompiler.patch]]
+id = "charsel-noskip-right-8006F1BC"
+address = "0x8006F1BC"
+expected = "0x14E9000E"
+replacement = "0x1000000E"
+note = "b 0x8006F1F8  (was bne a3,t1: two players: skip the other's cursor place, right)"
+
+[[recompiler.patch]]
+id = "charsel-confirm-8006FB34"
+address = "0x8006FB34"
+expected = "0x3C01800B"
+replacement = "0x83831271"
+note = "lb v1,4721(gp) = 0x800AA0C1, players 3-4 still choosing (tsr_online: 0 or 1)  (was lui at)"
+
+[[recompiler.patch]]
+id = "charsel-confirm-8006FB38"
+address = "0x8006FB38"
+expected = "0xAC209B98"
+replacement = "0x00120880"
+note = "sll at,s2,2  (was sw zero,0x800A9B98: a confirm reset both players' swell counters, now only its own)"
+
+[[recompiler.patch]]
+id = "charsel-confirm-8006FB3C"
+address = "0x8006FB3C"
+expected = "0x3C01800B"
+replacement = "0x00431021"
+note = "addu v0,v0,v1  (players to confirm + players 3-4 still choosing: the race waits for them)  (was lui at)"
+
+[[recompiler.patch]]
+id = "charsel-confirm-8006FB40"
+address = "0x8006FB40"
+expected = "0xAC209B9C"
+replacement = "0x003C0821"
+note = "addu at,at,gp  (gp 0x800A8E50; was sw zero,0x800A9B9C)"
+
+[[recompiler.patch]]
+id = "charsel-confirm-8006FB48"
+address = "0x8006FB48"
+expected = "0x00000000"
+replacement = "0xAC200D48"
+note = "sw zero,3400(at) = 0x800A9B98 + 4*player, in bne s4,v0's delay slot  (was nop)"
+
+[[recompiler.patch]]
+id = "charsel-swell-own-unconfirm-80071014"
+address = "0x80071014"
+expected = "0x3C01800B"
+replacement = "0x00030880"
+note = "sll at,v1,2  (was lui at: a unconfirm reset both players' swell counters, now only its own)"
+
+[[recompiler.patch]]
+id = "charsel-swell-own-unconfirm-80071018"
+address = "0x80071018"
+expected = "0xAC209B98"
+replacement = "0x003C0821"
+note = "addu at,at,gp  (gp 0x800A8E50; was sw zero,0x800A9B98: player 1's counter)"
+
+[[recompiler.patch]]
+id = "charsel-swell-own-unconfirm-8007101C"
+address = "0x8007101C"
+expected = "0x3C01800B"
+replacement = "0xAC200D48"
+note = "sw zero,3400(at) = 0x800A9B98 + 4*player  (was lui at)"
+
+[[recompiler.patch]]
+id = "charsel-swell-own-unconfirm-80071020"
+address = "0x80071020"
+expected = "0xAC209B9C"
+replacement = "0x00000000"
+note = "nop  (was sw zero,0x800A9B9C: player 2's counter)"
+
+[[recompiler.patch]]
+id = "charsel-back-label-800359C4"
+address = "0x800359C4"
+expected = "0x80429F12"
+replacement = "0x00001021"
+note = "addu v0,zero,zero  (was lb v0,gp+0x10C2: a choosing player showed BACK only while nobody confirmed; now always, each player on its own)"
+
+[[recompiler.patch]]
+id = "charsel-back-any-8007103C"
+address = "0x8007103C"
+expected = "0x144001A5"
+replacement = "0x00000000"
+note = "nop  (was bne v0(confirmations),zero: Triangle of a choosing player left the select only while nobody confirmed; now always, as its BACK says)"
+
+[[recompiler.patch]]
+id = "charsel-lit-80074BB0"
+address = "0x80074BB0"
+expected = "0x83A20028"
+replacement = "0x97821272"
+note = "lhu v0,4722(gp) = 0x800AA0C2: characters lit besides player 1's (tsr_online: player 2's, players 3-4's), a bit each  (was lb v0,40(sp): player 1's)"
+
+[[recompiler.patch]]
+id = "charsel-lit-80074BB4"
+address = "0x80074BB4"
+expected = "0x00000000"
+replacement = "0x83A30028"
+note = "lb v1,40(sp): player 1's character  (was nop)"
+
+[[recompiler.patch]]
+id = "charsel-lit-80074BB8"
+address = "0x80074BB8"
+expected = "0x12220005"
+replacement = "0x02221006"
+note = "srlv v0,v0,s1  (was beq s1,v0: this character player 1's)"
+
+[[recompiler.patch]]
+id = "charsel-lit-80074BBC"
+address = "0x80074BBC"
+expected = "0x00009021"
+replacement = "0x30520001"
+note = "andi s2,v0,1: lit by the mask  (was addu s2,zero,zero)"
+
+[[recompiler.patch]]
+id = "charsel-lit-80074BC0"
+address = "0x80074BC0"
+expected = "0x83A20029"
+replacement = "0x00711826"
+note = "xor v1,v1,s1  (was lb v0,41(sp): player 2's, now in the mask)"
+
+[[recompiler.patch]]
+id = "charsel-lit-80074BC4"
+address = "0x80074BC4"
+expected = "0x00000000"
+replacement = "0x2C630001"
+note = "sltiu v1,v1,1: player 1's  (was nop)"
+
+[[recompiler.patch]]
+id = "charsel-lit-80074BC8"
+address = "0x80074BC8"
+expected = "0x16220002"
+replacement = "0x02439025"
+note = "or s2,s2,v1  (was bne s1,v0)"
+
+[[recompiler.patch]]
+id = "charsel-lit-80074BD0"
+address = "0x80074BD0"
+expected = "0x24120001"
+replacement = "0x00000000"
+note = "nop  (was addiu s2,zero,1)"
+
+[[recompiler.patch]]
+id = "charsel-light-8007E758"
+address = "0x8007E758"
+expected = "0x10A00019"
+replacement = "0x97881272"
+note = "lhu t0,4722(gp)  (players' characters mask 0x800AA0C2)"
+
+[[recompiler.patch]]
+id = "charsel-light-8007E75C"
+address = "0x8007E75C"
+expected = "0x00008821"
+replacement = "0x27A40020"
+note = "addiu a0,sp,32"
+
+[[recompiler.patch]]
+id = "charsel-light-8007E760"
+address = "0x8007E760"
+expected = "0x2409FFFF"
+replacement = "0x2489000C"
+note = "addiu t1,a0,12"
+
+[[recompiler.patch]]
+id = "charsel-light-8007E764"
+address = "0x8007E764"
+expected = "0x27A60020"
+replacement = "0x24070002"
+note = "addiu a3,zero,2"
+
+[[recompiler.patch]]
+id = "charsel-light-8007E768"
+address = "0x8007E768"
+expected = "0x24080001"
+replacement = "0x31020001"
+note = "andi v0,t0,1"
+
+[[recompiler.patch]]
+id = "charsel-light-8007E76C"
+address = "0x8007E76C"
+expected = "0x24070002"
+replacement = "0x10400005"
+note = "beq v0,zero,+5 (next)"
+
+[[recompiler.patch]]
+id = "charsel-light-8007E770"
+address = "0x8007E770"
+expected = "0x00001821"
+replacement = "0x80830000"
+note = "lb v1,0(a0)"
+
+[[recompiler.patch]]
+id = "charsel-light-8007E774"
+address = "0x8007E774"
+expected = "0x3C01800C"
+replacement = "0x24020001"
+note = "addiu v0,zero,1"
+
+[[recompiler.patch]]
+id = "charsel-light-8007E778"
+address = "0x8007E778"
+expected = "0x00230821"
+replacement = "0x14620002"
+note = "bne v1,v0,+2 (next)"
+
+[[recompiler.patch]]
+id = "charsel-light-8007E77C"
+address = "0x8007E77C"
+expected = "0x80222E72"
+replacement = "0x00000000"
+note = "nop"
+
+[[recompiler.patch]]
+id = "charsel-light-8007E780"
+address = "0x8007E780"
+expected = "0x3C01800A"
+replacement = "0xA0870000"
+note = "sb a3,0(a0): under a cursor"
+
+[[recompiler.patch]]
+id = "charsel-light-8007E784"
+address = "0x8007E784"
+expected = "0x00220821"
+replacement = "0x24840001"
+note = "addiu a0,a0,1"
+
+[[recompiler.patch]]
+id = "charsel-light-8007E788"
+address = "0x8007E788"
+expected = "0x8030592C"
+replacement = "0x1489FFF7"
+note = "bne a0,t1,loop"
+
+[[recompiler.patch]]
+id = "charsel-light-8007E78C"
+address = "0x8007E78C"
+expected = "0x00000000"
+replacement = "0x00084042"
+note = "srl t0,t0,1"
+
+[[recompiler.patch]]
+id = "charsel-light-8007E790"
+address = "0x8007E790"
+expected = "0x12090006"
+replacement = "0x00000000"
+note = "nop"
+
+[[recompiler.patch]]
+id = "charsel-light-8007E794"
+address = "0x8007E794"
+expected = "0x00D02021"
+replacement = "0x00000000"
+note = "nop"
+
+[[recompiler.patch]]
+id = "charsel-light-8007E798"
+address = "0x8007E798"
+expected = "0x80820000"
+replacement = "0x00000000"
+note = "nop"
+
+[[recompiler.patch]]
+id = "charsel-light-8007E7A0"
+address = "0x8007E7A0"
+expected = "0x14480002"
+replacement = "0x00000000"
+note = "nop"
+
+[[recompiler.patch]]
+id = "charsel-light-8007E7A8"
+address = "0x8007E7A8"
+expected = "0xA0870000"
+replacement = "0x00000000"
+note = "nop"
+
+[[recompiler.patch]]
+id = "charsel-light-8007E7AC"
+address = "0x8007E7AC"
+expected = "0x26310001"
+replacement = "0x00000000"
+note = "nop"
+
+[[recompiler.patch]]
+id = "charsel-light-8007E7B0"
+address = "0x8007E7B0"
+expected = "0x0225102A"
+replacement = "0x00000000"
+note = "nop"
+
+[[recompiler.patch]]
+id = "charsel-light-8007E7B4"
+address = "0x8007E7B4"
+expected = "0x1440FFEF"
+replacement = "0x00000000"
+note = "nop"
+
+[[recompiler.patch]]
+id = "charsel-light-8007E7B8"
+address = "0x8007E7B8"
+expected = "0x24630034"
+replacement = "0x00000000"
+note = "nop"
+
+[[recompiler.patch]]
+id = "charsel-light-8007E7BC"
+address = "0x8007E7BC"
+expected = "0x24171000"
+replacement = "0x00000000"
+note = "nop"

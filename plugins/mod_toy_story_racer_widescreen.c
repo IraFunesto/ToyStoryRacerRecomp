@@ -990,6 +990,20 @@ static int particle_at(uint32_t p) {
 static int particle_widen(uint32_t a, int32_t m, int32_t w);
 static void particle_place(uint32_t a);
 
+
+/* Local 3-4 players (tsr_online.c's quarters): a view's particles are
+ * spread by the game over its view's rectangle, there the quarter's whole
+ * visible span: no copies at the 4:3 width's sides. */
+int tsr_quad_span(uint32_t a, int *lo, int *hi);
+static int particle_quarter(uint32_t a, int32_t w) {
+    (void)w;
+    int lo, hi;
+    if (!tsr_quad_span(a, &lo, &hi)) return 0;
+    psx_mod_tag_hud_primitive(a, 0);   /* already spread over its quarter (its view's rectangle) */
+    return 1;
+}
+
+int tsr_quad_span(uint32_t a, int *lo, int *hi);
 static void snow_widen(void) {
     int32_t m = psx_mod_widescreen_x_margin();
     if (m <= 0) return;
@@ -1002,6 +1016,7 @@ static void snow_widen(void) {
     for (; s->done < s->n; s->done++) {
         uint32_t a = particle_packet(s->a[s->done], cur);
         if (!a) continue;
+        if (particle_quarter(a, w)) continue;
         particle_place(a);   /* once: a full buffer still moves on */
         if (!particle_widen(a, m, w)) { s->done++; break; }
     }
@@ -1292,6 +1307,9 @@ static void tsr_linked_list_hook(void) {
  * HUD's faces, which the race HUD code scales (no sky there). */
 static uint32_t s_clouds_vb = 0x80000000u;   /* VBlank of the last sky cloud */
 static int results_screen(void) { return s_vblank - s_clouds_vb < 8u; }
+/* tsr_online.c: no quarters over it; the sky drawn this frame (results_screen
+ * stays on a few frames after the sky: the frames after a wipe opened) */
+int tsr_results_screen(void) { return s_vblank - s_clouds_vb < 2u; }
 static int results_text(uint32_t ra) {
     return results_screen() &&
            (ra == 0x800393F8u || ra == 0x800394BCu || ra == 0x80039624u ||
@@ -1315,7 +1333,8 @@ static void tsr_ui_text_entry(struct CPUState* cpu, uint32_t address) {
     (void)address;
     sky_split_flush();
     ui_flush();
-    uint32_t ra = g_tsr_ui_ra_override ? g_tsr_ui_ra_override : cpu->gpr[31];
+    const int overridden = g_tsr_ui_ra_override != 0;
+    uint32_t ra = overridden ? g_tsr_ui_ra_override : cpu->gpr[31];
     g_tsr_ui_ra_override = 0;
     s_ui_ra = ra;
     if (ra >= UI_COUNTER_FN && ra < UI_COUNTER_END) {
@@ -1336,7 +1355,8 @@ static void tsr_ui_text_entry(struct CPUState* cpu, uint32_t address) {
         /* the bottom label of a prompt: a level name (2-player level
          * select) is built in a buffer past the program's data, a
          * character's name is the program's own string */
-        if (ra == 0x80036218u && cpu->gpr[4] >= 0x800C0000u) s_ui_lvsel = 1;
+        /* (another plugin's prompt builds its own name there too: not a level) */
+        if (ra == 0x80036218u && cpu->gpr[4] >= 0x800C0000u && !overridden) s_ui_lvsel = 1;
         /* the prompt's centre from the drawer's (x, y): each part is drawn
          * at a fixed offset from it */
         if (ra != UI_PAUSE_RA) {
@@ -1745,7 +1765,10 @@ static void tsr_ui_icon_entry(struct CPUState* cpu, uint32_t address) {
     }
     ui_flush();
     /* a falling star or snowflake: widened at DrawOTag, never a HUD element */
-    if (ra == PARTICLE_RA) { particle_record(); return; }
+    if (ra == PARTICLE_RA) {
+        extern void tsr_rank_text_flush(void);
+        tsr_rank_text_flush();   /* a marker's text moved before the particle is drawn */
+        particle_record(); return; }
     /* the counter's army man, and the alarm clock next to the timer (drawn
      * by the menu screen 0x8003B8BC) */
     if ((ra >= UI_COUNTER_FN && ra < UI_COUNTER_END) || ra == UI_CLOCK_RA) {

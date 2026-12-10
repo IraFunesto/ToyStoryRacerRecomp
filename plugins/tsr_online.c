@@ -5,6 +5,7 @@ extern void psx_dispatch_call(struct CPUState* cpu, uint32_t addr, uint32_t retu
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 #include "cpu_state.h"
 #include "mod_plugins.h"
 #include "mod_memory.h"
@@ -42,7 +43,7 @@ extern void psx_dispatch_call(struct CPUState* cpu, uint32_t addr, uint32_t retu
 #define CONNECT_MS     15000         /* join: give up when the host does not answer */
 #define MAGIC          0x52535354u   /* "TSSR" */
 #define BEACON_MAGIC   0x42535354u   /* "TSSB" */
-#define VERSION        11u
+#define VERSION        12u
 
 enum { ROLE_NONE, ROLE_HOST, ROLE_JOIN };
 enum { ST_OFF, ST_WAIT, ST_PING, ST_SAVE, ST_SEND, ST_RELOAD, ST_LOAD, ST_PLAY, ST_DEAD };
@@ -945,6 +946,7 @@ static int net_poll(void) {
 #define LANGUAGE      0x800A9820u   /* byte: 0 EN 1 FR 2 DE 3 IT 4 ES 5 NL */
 #define ROW_1PLAYER   0x8009DF00u   /* "1 PLAYER" in the six languages */
 #define TEXT_FN       0x80033A84u
+#define RA_NUMBER     0x80036188u   /* the prompt's middle: a player's number */
 #define RA_LBL_BOTTOM 0x80036218u   /* the prompt's parts: labels and glyphs */
 #define RA_GLY_BOTTOM 0x800362C8u
 #define RA_LBL_TOP    0x8003635Cu
@@ -961,6 +963,12 @@ static int net_poll(void) {
 #define BTN_SQUARE    0x8000u
 
 enum { UI_IDLE, UI_MENU, UI_HOSTING, UI_JOINING, UI_NOTICE };
+/* Players on this PC (main menu: Up/Down on "2 PLAYERS", 2 to 4): players
+ * 3-4 then join the two-player game here (xp_sel_init_hook) */
+static int s_local_n = 2;
+#define ROW_2PLAYERS 0x8009DF18u   /* "2 PLAYERS" in the six languages */
+#define BTN_UP   0x0010u
+#define BTN_DOWN 0x0040u
 enum { T_SELECT, T_HOST, T_JOIN, T_BACK, T_WAITING, T_CANCEL, T_CONNECTING, T_FAILED, T_LOST, T_SEARCH, T_SETTINGS, T_PLAY, T_WAITHOST, T_COUNT };
 static const char* const s_texts[6][T_COUNT] = {
     { "SELECT  ONLINE", "HOST", "JOIN", "BACK", "WAITING FOR PLAYERS...", "CANCEL", "CONNECTING...",
@@ -1063,6 +1071,11 @@ static int ui_pads(PSXModPad pads[2]) {
     switch (s_ui) {
     case UI_IDLE:
         block = 0;
+        if (main_menu_shown() && status != TSR_ONLINE_PLAYING && status != TSR_ONLINE_STARTING) {
+            if ((pressed & BTN_UP) && s_local_n < 4) s_local_n++;
+            if ((pressed & BTN_DOWN) && s_local_n > 2) s_local_n--;
+            pads[0].buttons |= (uint16_t)(BTN_UP | BTN_DOWN);   /* the menu's own: not the game's */
+        }
         if ((pressed & BTN_SELECT) && main_menu_shown() &&
             status != TSR_ONLINE_PLAYING && status != TSR_ONLINE_STARTING) {
             s_ui = UI_MENU;
@@ -1134,23 +1147,51 @@ static uint32_t guest_text(const char* s) {
  * start of the next frame (0x800723A0), from a stack frame of our own --
  * never from inside the drawer's own call. */
 #define FRAME_START_FN 0x800723A0u
-typedef struct { char text[48]; int16_t x, y; uint32_t as_ra; } ExtraLine;
-static ExtraLine s_lines[2];
+typedef struct { char text[48]; int16_t x, y; uint32_t as_ra, a3, args[4]; int8_t arrow; } ExtraLine;   /* each with its call's font and args; arrow: +1 up, -1 down */
+static ExtraLine s_lines[6];
 static int s_nlines;
-static uint32_t s_line_a3, s_line_args[4];
 static uint32_t s_lines_frame;   /* s_ui_frame they were set in */
 
 static void queue_line_as(struct CPUState* cpu, const char* text, int x, int y, uint32_t as_ra) {
-    if (s_nlines >= 2 || (s_state != ST_OFF && s_state != ST_WAIT && s_state != ST_DEAD && !waiting_host())) return;
+    if (s_nlines >= 6 || (s_state != ST_OFF && s_state != ST_WAIT && s_state != ST_DEAD && !waiting_host())) return;
     ExtraLine* l = &s_lines[s_nlines++];
     snprintf(l->text, sizeof l->text, "%s", text);
     l->x = (int16_t)x; l->y = (int16_t)y;
     l->as_ra = as_ra;
-    s_line_a3 = cpu->gpr[7];
-    for (int i = 0; i < 4; i++) s_line_args[i] = psx_mod_read_word(cpu->gpr[29] + 16u + 4u * (uint32_t)i);
+    l->arrow = 0;
+    l->a3 = cpu->gpr[7];
+    for (int i = 0; i < 4; i++) l->args[i] = psx_mod_read_word(cpu->gpr[29] + 16u + 4u * (uint32_t)i);
     s_lines_frame = s_ui_frame;
 }
 static void queue_line(struct CPUState* cpu, const char* text, int x, int y) { queue_line_as(cpu, text, x, y, 0u); }
+/* a small arrow at x, y (its middle), part of the prompt part as_ra: an
+ * empty line of that part, the arrow drawn right after it (so the
+ * widescreen plugin places it with the part) */
+static void queue_arrow(struct CPUState* cpu, int x, int y, int dir, uint32_t as_ra) {
+    const int n = s_nlines;
+    queue_line_as(cpu, "", x, y, as_ra);
+    if (s_nlines > n) s_lines[n].arrow = (int8_t)dir;
+}
+
+/* A flat triangle (POLY_F3) in the frame's packets, linked where the text
+ * drawer links its glyphs (gp+3996, else the frame's buffer + 704). */
+static void draw_arrow(struct CPUState* cpu, int cx, int cy, int dir) {
+    const uint32_t a = psx_mod_read_word(0x800A9F4Cu), lim = psx_mod_read_word(0x800A9DF8u);
+    uint32_t slot = psx_mod_read_word(0x800A9DECu);   /* gp+3996 here (gp offsets differ by version: absolute, so the sync maps it) */
+    if (a < 0x80000000u || a + 20u >= lim) return;
+    if (!slot) slot = psx_mod_read_word(0x800A9E34u) + 704u;
+    if (slot < 0x80000000u || slot >= 0x80200000u) return;
+    const int hw = 6, hh = 4;
+    const int ty = cy - dir * hh, by = cy + dir * hh;   /* tip, base */
+    psx_mod_write_word(a + 4u, 0x2040E040u);   /* POLY_F3, the labels' green */
+    psx_mod_write_word(a + 8u, ((uint32_t)(uint16_t)ty << 16) | (uint16_t)cx);
+    psx_mod_write_word(a + 12u, ((uint32_t)(uint16_t)by << 16) | (uint16_t)(cx - hw));
+    psx_mod_write_word(a + 16u, ((uint32_t)(uint16_t)by << 16) | (uint16_t)(cx + hw));
+    const uint32_t head = psx_mod_read_word(slot);
+    psx_mod_write_word(a, (4u << 24) | (head & 0x00FFFFFFu));
+    psx_mod_write_word(slot, (head & 0xFF000000u) | (a & 0x00FFFFFFu));
+    psx_mod_write_word(0x800A9F4Cu, a + 20u);
+}
 
 static void draw_lines(struct CPUState* cpu) {
     const int n = s_nlines;
@@ -1164,12 +1205,12 @@ static void draw_lines(struct CPUState* cpu) {
         const uint32_t str = guest_text(s_lines[k].text);
         if (!str) break;
         const uint32_t sp = gpr[29] - 64u;   /* a frame of ours under the caller's */
-        for (int i = 0; i < 4; i++) psx_mod_write_word(sp + 16u + 4u * (uint32_t)i, s_line_args[i]);
+        for (int i = 0; i < 4; i++) psx_mod_write_word(sp + 16u + 4u * (uint32_t)i, s_lines[k].args[i]);
         cpu->gpr[29] = sp;
         cpu->gpr[4] = str;
         cpu->gpr[5] = (uint32_t)(int32_t)s_lines[k].x;
         cpu->gpr[6] = (uint32_t)(int32_t)s_lines[k].y;
-        cpu->gpr[7] = s_line_a3;
+        cpu->gpr[7] = s_lines[k].a3;
         cpu->gpr[31] = gpr[31];
         cpu->pc = 0;
         s_in_text = 1;
@@ -1181,6 +1222,7 @@ static void draw_lines(struct CPUState* cpu) {
         s_in_text = 0;
         if (g_psx_call_bail || cpu->pc != 0) return;   /* the guest went elsewhere: let it */
         memcpy(cpu->gpr, gpr, sizeof gpr);
+        if (s_lines[k].arrow) draw_arrow(cpu, s_lines[k].x, s_lines[k].y, s_lines[k].arrow);
         cpu->hi = hi; cpu->lo = lo;
     }
 }
@@ -1233,9 +1275,99 @@ static void faces_hook(struct CPUState* cpu, uint32_t address) {
 }
 
 void tsr_online_humans_update(void);   /* players 3-4 (below) */
+/* Test cheat (TSR_DEV_FINISH=1): Ctrl+End ends the race at once, every kart
+ * still racing finishing in kart order after those already in (the game's
+ * own finish marks: +0x316 finished, +0x301, +0x312 position, +0x317 bit 0
+ * the game's driver; no finish time). */
+static int s_dev_all_win;      /* test cheat Ctrl+Home: every kart shown first */
+static uint32_t s_dev_rot;     /* Ctrl+End: the winner moves to the next kart each race */
+static int xp_players(void);
+static void dev_finish_race(void) {
+    static int on = -1, held;
+    if (on < 0) on = env_on("TSR_DEV_FINISH");
+    if (!on) return;
+    const int ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+    const int end = ctrl && (GetAsyncKeyState(VK_END) & 0x8000) != 0;
+    const int all = ctrl && (GetAsyncKeyState(VK_HOME) & 0x8000) != 0;   /* Ctrl+Home: every kart first */
+    const int down = end || all;
+    const int press = down && !held;
+    held = down;
+    if (!press) return;
+    s_dev_all_win = all;
+    const uint32_t n = psx_mod_read_byte(0x800A9E90u);
+    if (n < 1u || n > 8u) return;
+    uint32_t pos = 0;
+    for (uint32_t q = 0; q < n; ++q)
+        if (psx_mod_read_byte(0x800C1478u + 812u * q + 0x316u)) ++pos;
+    for (uint32_t q = 0; q < n; ++q) {
+        const uint32_t k = 0x800C1478u + 812u * q;
+        if (psx_mod_read_byte(k + 0x316u)) continue;
+        psx_mod_write_byte(k + 0x316u, 1u);
+        psx_mod_write_byte(k + 0x301u, 1u);
+        psx_mod_write_byte(k + 0x312u, all ? 1u : (uint8_t)(1u + (q + s_dev_rot) % n));
+        psx_mod_write_byte(k + 0x317u, (uint8_t)(psx_mod_read_byte(k + 0x317u) | 1u));
+    }
+    if (!all) s_dev_rot = (s_dev_rot + n - 1u) % n;
+    (void)pos;
+    fprintf(stdout, "TSR DEV: race finished (%u karts)\n", n);
+    fflush(stdout);
+}
+
 static void online_frame_hook(struct CPUState* cpu, uint32_t address) {
     (void)address;
     if (cpu->pc != 0) return;
+    dev_finish_race();
+    {   /* players 3-4's karts at the GO: the game gives its own drivers'
+         * karts (+0x317 bit 0, which players 3-4's karts have: their buttons
+         * come through the driver, xp_ai_hook) a start boost by chance,
+         * 0x800617B8 (1 in 8: +0x2B4 = 25 or 50, the kart accelerating by
+         * itself while it runs, 0x80068374). A player's own boost (pressed in
+         * the countdown, 0x80067B18) sets +0x327 with it: the game's one,
+         * without, taken back on the GO's frame */
+        static int32_t s_cd_prev;
+        const int32_t cd = (int32_t)psx_mod_read_word(0x800A9D18u);
+        if (s_cd_prev > 0 && cd == 0 && psx_mod_read_word(0x800AA00Cu) - 18u >= 2u)
+            for (uint32_t kk = 0; kk < 2u && (int)kk < xp_players(); ++kk) {
+                const uint32_t k2 = 0x800C1478u + 812u * (2u + kk);
+                if (psx_mod_read_half(k2 + 0x2B4u) && !psx_mod_read_byte(k2 + 0x327u)) {
+                    fprintf(stdout, "TSR XP: kart %u: the game's start boost (%d) taken back\n", 2u + kk,
+                            (int16_t)psx_mod_read_half(k2 + 0x2B4u));
+                    fflush(stdout);
+                    psx_mod_write_half(k2 + 0x2B4u, 0);
+                }
+            }
+        s_cd_prev = cd;
+    }
+    {   /* players 3-4's karts before the start's countdown window (0x800A9D18
+         * counts down to the GO; the start boost is pressed under 26): a turbo
+         * still running at the last race's end (+0x2B4: the kart accelerates
+         * by itself while it runs, 0x80068374) and the boost's press flag
+         * (+0x327) are kept by the game into the next race; cleared */
+        const int32_t cd = (int32_t)psx_mod_read_word(0x800A9D18u);
+        if (cd > 25 && psx_mod_read_word(0x800AA00Cu) - 18u >= 2u)
+            for (uint32_t kk = 0; kk < 2u && (int)kk < xp_players(); ++kk) {
+                const uint32_t k2 = 0x800C1478u + 812u * (2u + kk);
+                if (psx_mod_read_half(k2 + 0x2B4u) || psx_mod_read_byte(k2 + 0x327u)) {
+                    fprintf(stdout, "TSR XP: kart %u before the start: turbo %d boost flag %d cleared (countdown %d)\n", 2u + kk,
+                            (int16_t)psx_mod_read_half(k2 + 0x2B4u), psx_mod_read_byte(k2 + 0x327u), cd);
+                    fflush(stdout);
+                    psx_mod_write_half(k2 + 0x2B4u, 0);
+                    psx_mod_write_byte(k2 + 0x327u, 0);
+                }
+            }
+    }
+    {   /* players 3-4's karts put on the grid: the buttons they kept cleared */
+        static int32_t px[2], pz[2];
+        for (uint32_t kk = 0; kk < 2u; ++kk) {
+            const uint32_t k2 = 0x800C1478u + 812u * (2u + kk);
+            const int32_t x = (int32_t)psx_mod_read_word(k2 + 32u), z = (int32_t)psx_mod_read_word(k2 + 40u);
+            if ((x - px[kk] >= 100000 || x - px[kk] <= -100000 || z - pz[kk] >= 100000 || z - pz[kk] <= -100000) &&
+                xp_players() > (int)kk) {
+                psx_mod_write_word(k2 + 0x2A0u, 0);
+            }
+            px[kk] = x; pz[kk] = z;
+        }
+    }
     faces_restore();
     tsr_online_humans_update();
     draw_lines(cpu);
@@ -1268,11 +1400,99 @@ static void kart_marker_place(struct CPUState* cpu) {
     cpu->gpr[6] = (uint32_t)((int32_t)cpu->gpr[6] + (screen_bottom + 1) / 2 - cy);
 }
 
+static void xp_prompt_note(struct CPUState* cpu, uint32_t ra);   /* players 3-4 (below) */
+
+/* Local 3-4 players: the race's marker (arrow and "1st" over a kart, made
+ * for two players) is drawn over the leader only (kart byte +0x312, the
+ * race position, == 1). While the quarters' views are drawn every human
+ * kart is made first, then given its own position in the marker's text
+ * ("1 ." with the position's digit). Put back before the HUD. */
+#define XP_KART_RANK 0x312u
+static uint8_t s_rank[8];
+static int s_rank_n;           /* karts made first (0: none) */
+static uint32_t s_rank_str;    /* the marker's text changed: its address */
+static uint8_t s_rank_chr;
+static void xp_ranks_fake(void) {
+    if (s_rank_n) return;
+    int n = (int)psx_mod_read_byte(0x800AA0C0u), karts = (int)psx_mod_read_byte(0x800A9E90u);
+    if (n > karts) n = karts;
+    if (n < 1 || n > 8) return;
+    for (int q = 0; q < n; ++q) {
+        const uint32_t a = 0x800C1478u + 812u * (uint32_t)q + XP_KART_RANK;
+        s_rank[q] = psx_mod_read_byte(a);
+        /* a kart past the line keeps its own (the race's end messages) */
+        if (s_dev_all_win || !psx_mod_read_byte(0x800C1478u + 812u * (uint32_t)q + 0x316u)) psx_mod_write_byte(a, 1u);
+    }
+    s_rank_n = n;
+}
+static void sketch_move_packet(uint32_t p, uint32_t words, int dx, int dy);
+/* The text drawer drops text left of 0 or right of 512 (the 4:3 screen):
+ * the marker's text is drawn at x 200, its packets then moved where it goes. */
+static uint32_t s_rank_txt_start;
+static int s_rank_txt_dx;
+static void xp_rank_text_restore(void) {
+    if (s_rank_str) { psx_mod_write_byte(s_rank_str, s_rank_chr); s_rank_str = 0; }
+    if (s_rank_txt_start) {
+        const uint32_t end = psx_mod_read_word(0x800A9F4Cu);
+        if (end > s_rank_txt_start && end - s_rank_txt_start < 0x1000u)
+            for (uint32_t p = s_rank_txt_start; p < end;) {
+                const uint32_t tag = psx_mod_read_word(p);
+                sketch_move_packet(p + 4u, tag >> 24, s_rank_txt_dx, 0);
+                p += 4u + 4u * (tag >> 24);
+            }
+        s_rank_txt_start = 0;
+    }
+}
+/* the widescreen plugin, before a particle is drawn (the winner's stars come
+ * right after the markers: not moved with the last marker's text) */
+void tsr_rank_text_flush(void) { xp_rank_text_restore(); }
+static void xp_ranks_restore(void) {
+    xp_rank_text_restore();
+    for (int q = 0; q < s_rank_n; ++q)
+        psx_mod_write_byte(0x800C1478u + 812u * (uint32_t)q + XP_KART_RANK, s_rank[q]);
+    s_rank_n = 0;
+}
+static int xp_rank_text(struct CPUState* cpu) {
+    xp_rank_text_restore();
+    if (!s_rank_n) return 0;
+    const uint32_t kart = cpu->gpr[16] - 694u;   /* the caller's s0: kart + 694 */
+    if (kart < 0x800C1478u || (kart - 0x800C1478u) % 812u) return 0;
+    const uint32_t q = (kart - 0x800C1478u) / 812u;
+    if (q >= (uint32_t)s_rank_n) return 0;
+    const uint32_t str = cpu->gpr[4];
+    if ((str >> 24) != 0x80u) return 0;
+    const uint8_t c = psx_mod_read_byte(str);
+    if (c < '1' || c > '9' || s_rank[q] < 1u || s_rank[q] > 9u) return 0;
+    {   /* off its view (the view table entry the projection set: the
+         * quarter), as its arrow (0x80079544): not drawn */
+        const uint32_t e = psx_mod_read_word(0x800A97DCu + 4u * (uint32_t)(psx_mod_read_byte(0x800A9EC4u) & 1u));
+        if ((e >> 24) == 0x80u) {
+            const int m = (int)psx_mod_widescreen_x_margin();
+            int x0 = (int16_t)psx_mod_read_half(e), x1 = (int16_t)psx_mod_read_half(e + 4u);
+            const int y0 = (int16_t)psx_mod_read_half(e + 2u), y1 = (int16_t)psx_mod_read_half(e + 6u);
+            if (m > 0 && x0 == 0) x0 = -m;
+            if (m > 0 && x1 == 511) x1 = 511 + m;
+            const int x = (int)(int16_t)cpu->gpr[5], y = (int)(int16_t)cpu->gpr[6];
+            if (x + 8 < x0 || x - 8 > x1 || y + 11 < y0 || y - 3 > y1) return 1;
+        }
+    }
+    s_rank_str = str; s_rank_chr = c;
+    psx_mod_write_byte(str, (uint8_t)('0' + s_rank[q]));
+    const int x = (int)(int16_t)cpu->gpr[5];
+    if (x < 16 || x > 440) {
+        s_rank_txt_dx = x - 200;
+        cpu->gpr[5] = 200u;
+        s_rank_txt_start = psx_mod_read_word(0x800A9F4Cu);
+    }
+    return 0;
+}
+
 static int online_text_entry(struct CPUState* cpu) {
     if (s_in_text) return 0;
     if (cpu->pc != 0) return 0;   /* the drawer resuming inside itself, not a new call */
     const uint32_t ra = cpu->gpr[31];
-    if (ra == RA_KART_MARKER) { kart_marker_place(cpu); return 0; }
+    if (ra == RA_KART_MARKER) { if (xp_rank_text(cpu)) return 1; kart_marker_place(cpu); return 0; }
+    if (ra == RA_NUMBER || (ra >= RA_LBL_BOTTOM && ra <= RA_GLY_LEFT)) xp_prompt_note(cpu, ra);
     if (ra < RA_LBL_BOTTOM || ra > RA_GLY_LEFT) return 0;
     if (ra == RA_LBL_BOTTOM && cpu->gpr[4] == psx_mod_read_word(ROW_1PLAYER + 4u * (uint32_t)ui_lang()))
         s_menu_seen = s_ui_frame;
@@ -1319,6 +1539,18 @@ static int online_text_entry(struct CPUState* cpu) {
     case UI_IDLE:
         /* the main menu as it is, one line more under it */
         if (ra == RA_LBL_BOTTOM && !online) queue_line_as(cpu, ui_text(T_SELECT), x, y + 16, RA_LBL_BOTTOM);
+        if (ra == RA_LBL_RIGHT && !online && cpu->gpr[4] == psx_mod_read_word(ROW_2PLAYERS + 4u * (uint32_t)ui_lang())) {
+            /* "N PLAYERS", an arrow over the number up to 4, one under it down to 2 */
+            if (s_local_n != 2) {
+                char t[32]; int n = 0;
+                for (; n < 31; ++n) { const uint8_t c = psx_mod_read_byte(cpu->gpr[4] + (uint32_t)n); if (!c) break; t[n] = (char)c; }
+                t[n] = 0;
+                if (t[0] == '2') t[0] = (char)('0' + s_local_n);
+                cpu->gpr[4] = guest_text(t);
+            }
+            if (s_local_n < 4) queue_arrow(cpu, x + 6, y - 12, 1, RA_LBL_RIGHT);
+            if (s_local_n > 2) queue_arrow(cpu, x + 6, y + 14, -1, RA_LBL_RIGHT);
+        }
         return 0;
     case UI_MENU:   /* the online prompt in place of the main menu's */
         switch (ra) {
@@ -1893,6 +2125,8 @@ static void rb_test(unsigned since_race) {
 }
 
 static int xp_view_kart(void);
+static uint32_t s_xp_flips, s_xp_charsel_seen;   /* (defined with the select below) */
+static int s_xp_local;   /* (defined with xp_session) */
 static int s_xp_fake4;   /* test (TSR_XP_FAKE4): this PC alone plays as a four-player session's player 1 */
 #define XP_PADS_ADDR 0x800AA0C4u
 static void online_pads(PSXModPad pads[2]) {
@@ -1965,18 +2199,34 @@ static void online_pads(PSXModPad pads[2]) {
             if (!psx_modrb_resimulating()) { s_rec[t % 64u][0] = pads[0]; s_rec[t % 64u][1] = pads[1]; s_rec_tick[t % 64u] = t + 1u; }
             else if (s_rec_tick[t % 64u] == t + 1u) { pads[0] = s_rec[t % 64u][0]; pads[1] = s_rec[t % 64u][1]; }
         }
-        if (s_xp_fake4) {
+        if (s_xp_fake4 || s_xp_local) {
             /* test (TSR_XP_DRIVE): in the race this PC's pad drives kart 3,
              * player 1 holds Cross */
             static int s_drive = -1;
             if (s_drive < 0) s_drive = env_on("TSR_XP_DRIVE");
-            uint16_t p3 = 0x4000u;
+            static int s_selpad = -1;
+            if (s_selpad < 0) s_selpad = env_on("TSR_XP_SELPAD");
+            uint16_t p3 = s_xp_fake4 ? 0x4000u : 0u, p4 = p3;
             if (s_drive && xp_view_kart() >= 0) {
                 p3 = (uint16_t)~pads[0].buttons;
                 pads[0].buttons = (uint16_t)~BTN_CROSS;
             }
+            /* test (TSR_XP_SELPAD): on the select this PC's pad steers player
+             * 3 while L2 is held, player 4 while R2 is held */
+            if (s_selpad && s_xp_flips - s_xp_charsel_seen < 4u) {
+                const uint16_t held = (uint16_t)~pads[0].buttons;
+                p3 = p4 = 0;
+                if (held & 0x0001u) { p3 = (uint16_t)(held & ~0x0001u); pads[0].buttons = 0xFFFFu; }
+                else if (held & 0x0002u) { p4 = (uint16_t)(held & ~0x0002u); pads[0].buttons = 0xFFFFu; }
+            }
+            /* players 3-4's own controllers, set in the launcher */
+            {
+                PSXModPad x;
+                if (psx_mod_read_player_pad(2, &x)) p3 = (uint16_t)~x.buttons;
+                if (psx_mod_read_player_pad(3, &x)) p4 = (uint16_t)~x.buttons;
+            }
             if (psx_mod_read_half(XP_PADS_ADDR) != p3) psx_mod_write_half(XP_PADS_ADDR, p3);
-            if (psx_mod_read_half(XP_PADS_ADDR + 2u) != 0x4000u) psx_mod_write_half(XP_PADS_ADDR + 2u, 0x4000u);
+            if (psx_mod_read_half(XP_PADS_ADDR + 2u) != p4) psx_mod_write_half(XP_PADS_ADDR + 2u, p4);
         }
     }
     take_request();
@@ -2407,10 +2657,40 @@ static void sketch_move_packet(uint32_t p, uint32_t words, int dx, int dy) {
     }
     #undef SK_MOVE
 }
+static int s_quad_hud;   /* the local quarters' HUD being drawn (below) */
+static int s_quad;       /* this frame's views are quarters (below) */
+static int xp_reveal(void);
 static void sketch_flush(void) {
     const int kart = s_sketch_kart;
     s_sketch_kart = -1;
     if (kart < 0) return;
+    if (s_quad_hud) {
+        /* local quarters: each player's slides in at its quarter's outer
+         * edge (the 4:3 frame's edge, where the two-player layout has it, is
+         * the middle of a wide quarter: in front of the kart); player 2's
+         * moves from its half's row to the top one (its quarter, top right) */
+        const uint32_t end = psx_mod_read_word(SKETCH_PRIM);
+        if (kart > 1 || end <= s_sketch_start || end - s_sketch_start > 0x4000u) return;
+        const int m = xp_reveal();
+        const int dx = kart == 0 ? -m : m;
+        const int dy = kart == 0 ? 0 : (int16_t)psx_mod_read_half(0x800A958Eu) - (int16_t)psx_mod_read_half(0x800A9592u);
+        for (uint32_t p = s_sketch_start; p < end;) {
+            const uint32_t tag = psx_mod_read_word(p);
+            sketch_move_packet(p + 4u, tag >> 24, dx, dy);
+            p += 4u + 4u * (tag >> 24);
+        }
+        return;
+    }
+    if (s_quad) {   /* the game's own frame under the quarters: drawn again by the quarters' HUD */
+        const uint32_t end = psx_mod_read_word(SKETCH_PRIM);
+        if (end <= s_sketch_start || end - s_sketch_start > 0x4000u) return;
+        for (uint32_t p = s_sketch_start; p < end;) {
+            const uint32_t tag = psx_mod_read_word(p);
+            psx_mod_write_word(p, tag & 0x00FFFFFFu);
+            p += 4u + 4u * (tag >> 24);
+        }
+        return;
+    }
     const int view = tsr_online_local_view();
     if (view < 0 || xp_view_kart() >= 0 || (kart == view && kart != 1)) return;
     const uint32_t end = psx_mod_read_word(SKETCH_PRIM);
@@ -2430,7 +2710,7 @@ static void sketch_flush(void) {
 }
 static void sketch_hook(struct CPUState* cpu, uint32_t address) {
     sketch_flush();
-    if (address != SKETCH_FN || tsr_online_local_view() < 0) return;
+    if (address != SKETCH_FN || (tsr_online_local_view() < 0 && !s_quad_hud && !s_quad)) return;
     const uint32_t kart = cpu->gpr[4];
     if (kart < 0x800C1478u || (kart - 0x800C1478u) % 812u) return;   /* the karts */
     s_sketch_kart = (int)(int8_t)psx_mod_read_byte(kart + 0x90u);
@@ -2473,7 +2753,10 @@ static int s_xp_view = -2;            /* kart this PC shows (2, 3), -1 none; -2 
 
 /* An online session starts (slots players, this PC is player slot + 1) or
  * ends (0): players 3-4 are the session's, else the test settings. */
+static int s_xp_local;   /* players 3-4 on this PC (the main menu's count), no session */
 static void xp_session(int slots, int slot) {
+    if (!psx_modrb_resimulating()) say("players 3-4: session %d (slot %d)", slots, slot);
+    s_xp_local = 0;
     if (slots > 2) {
         s_xp_online = 1;
         s_xp_players = slots - 2;
@@ -2533,7 +2816,8 @@ static void xp_ai_hook(struct CPUState* cpu, uint32_t address) {
     if (psx_mod_read_byte(kart + 0x316u)) return;
     { static int s_aidrive = -1; if (s_aidrive < 0) s_aidrive = env_on("TSR_TEST_AIDRIVE"); if (s_aidrive) return; }
     if (k == 2u) s_xp_frames++;
-    cpu->gpr[2] = xp_buttons((int)k - 2);   /* v0: this kart's buttons */    psx_mod_finish_function();
+    cpu->gpr[2] = xp_buttons((int)k - 2);
+    psx_mod_finish_function();
 }
 
 /* ---- players 3 and 4: their view ------------------------------------------
@@ -2665,6 +2949,574 @@ static int xp_view_pass(struct CPUState* cpu, void* user) {
     return 1;
 }
 
+/* ---- local 3-4 players: the screen in quarters ---------------------------
+ *
+ * Players 3-4 on this PC (the main menu's count): the two-player race's
+ * views become two quarters of the screen and players 3-4's are drawn into
+ * the other two after the game's frame, as the online player's view above
+ * (each from its own camera copy). Every quarter is a whole single-player
+ * view made half as large: the focal length halved (160 -> 80), the
+ * projection centred on the quarter, so with the widescreen margins each
+ * quarter has the screen's own aspect (its outer side reaches into the
+ * margin; the inner edge is the screen's centre, see the GL renderer's
+ * side-by-side scissor). Quarters: player 1 top left, 2 top right, 3
+ * bottom left (bottom right with TSR_QUAD_P3_RIGHT=1: the free quarter is
+ * the other one), 4 bottom right.
+ *
+ * The views' rectangles (0x800A5E00 player 1's, 0x800A5E10 player 2's:
+ * x0, y0, x1, y1, centre x, centre y, w, h; copied by 0x800636D8 for the
+ * view drawn, to the clip globals the object culls read) become the
+ * quarters; the render 0x8004820C takes the rest from them: its GTE offsets
+ * (0x80089168) and scene clips (0x800124B4), and the view's prebuilt
+ * drawing environment (the frame buffer's DR_ENV: its area). */
+#define XP_DRAW_SEQ     0x80072BE4u
+#define XP_SET_OFFSET   0x80089168u
+#define XP_SCENE_CLIP   0x800124B4u
+#define XP_RENDER_END   0x80049184u
+#define XP_RECT_P1      0x800A5E00u
+#define XP_RECT_P2      0x800A5E10u
+#define XP_CLIP_X0      0x800A9F06u   /* the drawn view's rectangle (0x800636D8) */
+#define XP_CLIP_Y0      0x800A9F08u
+#define XP_CLIP_X1      0x800A9F0Cu
+#define XP_CLIP_Y1      0x800A9F10u
+#define XP_CLIP_CX      0x800A9EE8u
+#define XP_CLIP_CY      0x800A9EF0u
+#define XP_RACE_OVER    0x800A97E8u
+#define XP_FOCAL        160u
+static int s_quad_h;                  /* the focal length halved by us */
+static uint8_t s_quad_cam[2][XP_CAM_SIZE];   /* players 3-4's cameras */
+static uint16_t s_quad_area[2];
+static int s_quad_cam_ok[2];
+#define XP_MARKS      0x800D7878u
+#define XP_MARKS_SIZE 256u
+static uint8_t s_quad_marks[2][XP_MARKS_SIZE];
+static int s_quad_marks_ok[2];
+#define XP_FX_UPDATE_FN 0x800779A8u
+static uint32_t s_quad_fx_flip[2];
+/* The game's own split-screen rectangles (x0 y0 x1 y1 cx cy w h; PAL
+ * 0 0 511 127 / 0 128 511 255, NTSC 120 lines a view): kept as the program
+ * has them before the quarters change them, the quarters' height from them. */
+static int16_t k_rect_p1[8] = { 0, 0, 511, 127, 256, 64, 512, 128 };
+static int16_t k_rect_p2[8] = { 0, 128, 511, 255, 256, 192, 512, 128 };
+static int s_rect_got;
+static void xp_rect_capture(void) {
+    if (s_rect_got) return;
+    int16_t a[8], b[8];
+    for (uint32_t i = 0; i < 8u; ++i) {
+        a[i] = (int16_t)psx_mod_read_half(XP_RECT_P1 + 2u * i);
+        b[i] = (int16_t)psx_mod_read_half(XP_RECT_P2 + 2u * i);
+    }
+    if (a[0] == 0 && a[1] == 0 && a[2] == 511 && b[1] == a[3] + 1 && b[1] >= 100 && b[1] <= 128 && b[3] == 2 * b[1] - 1) {
+        memcpy(k_rect_p1, a, sizeof a); memcpy(k_rect_p2, b, sizeof b);
+    }
+    s_rect_got = 1;
+}
+static int xp_half_h(void) { return k_rect_p2[1]; }   /* a view's lines: 128 PAL, 120 NTSC */
+
+static int xp_quad_wanted(void) {
+    if (!s_xp_local || xp_players() < 1) return 0;
+    if (!psx_mod_read_byte(SPLIT_SCREEN) || psx_mod_read_word(0x800AA00Cu) - 18u < 2u) return 0;
+    return 1;
+}
+
+/* player p's quarter (0 top left, 1 top right, 2 bottom left, 3 bottom right) */
+static int xp_quarter(int p) {
+    static int right = -1;
+    if (right < 0) right = env_on("TSR_QUAD_P3_RIGHT");
+    if (p == 2 && xp_players() == 1 && right) return 3;
+    return p;
+}
+
+static void xp_rect_write(uint32_t a, const int16_t r[8]) {
+    for (uint32_t i = 0; i < 8u; ++i)
+        if ((int16_t)psx_mod_read_half(a + 2u * i) != r[i]) psx_mod_write_half(a + 2u * i, (uint16_t)r[i]);
+}
+
+/* the widescreen margin each side of the screen shows (native pixels; the
+ * culls' margin, psx_mod_widescreen_x_margin, is wider) */
+static int xp_reveal(void) {
+    extern int ws_nw_extra(void);
+    const int e = ws_nw_extra();
+    return e > 0 ? e / 2 : 0;
+}
+
+static void xp_quarter_rect(int q, int16_t r[8]) {
+    const int m = xp_reveal();
+    const int hh = xp_half_h();
+    const int qx = (q & 1) * 256, qy = (q >> 1) * hh;
+    r[0] = (int16_t)qx; r[1] = (int16_t)qy; r[2] = (int16_t)(qx + 255); r[3] = (int16_t)(qy + hh - 1);
+    r[4] = (int16_t)(qx + 128 + ((q & 1) ? m / 2 : -(m / 2)));   /* the quarter's centre, margin included */
+    r[5] = (int16_t)(qy + hh / 2);
+    r[6] = 256; r[7] = (int16_t)hh;
+}
+
+/* A view's prebuilt drawing environment (DR_ENV in each frame buffer, copied
+ * into the frame by 0x80063540 / 0x800635C8 before the view is drawn): its
+ * area, the rectangle r (the buffer's own origin, E5, added). */
+#define XP_BUF_A 0x80193518u
+#define XP_BUF_B 0x801C53D4u
+/* The quarter's rectangle as the game is given it (views' table, the clip
+ * globals): its whole visible span, the widescreen margin included (the
+ * winner's stars are spread over it, the markers kept inside it); the
+ * drawing environment keeps the quarter's own area. */
+static void xp_quarter_rect_wide(int q, int16_t r[8]) {
+    xp_quarter_rect(q, r);
+    const int m = xp_reveal();
+    if (q & 1) r[2] = (int16_t)(511 + m); else r[0] = (int16_t)(-m);
+    r[6] = (int16_t)(r[2] - r[0] + 1);
+}
+
+static void xp_env_patch(uint32_t off, const int16_t r[8]) {
+    const uint32_t bufs[2] = { XP_BUF_A, XP_BUF_B };
+    for (int i = 0; i < 2; ++i) {
+        const uint32_t pkt = bufs[i] + off;
+        const uint32_t e5 = psx_mod_read_word(pkt + 12u);
+        if ((psx_mod_read_word(pkt + 4u) >> 24) != 0xE3u || (psx_mod_read_word(pkt + 8u) >> 24) != 0xE4u ||
+            (e5 >> 24) != 0xE5u) continue;
+        const uint32_t bx = e5 & 0x7FFu, by = (e5 >> 11) & 0x7FFu;
+        const uint32_t x0 = bx + (uint32_t)r[0], y0 = by + (uint32_t)r[1];
+        const uint32_t x1 = bx + (uint32_t)r[2], y1 = by + (uint32_t)r[3];
+        psx_mod_write_word(pkt + 4u, 0xE3000000u | ((y0 & 0x1FFu) << 10) | (x0 & 0x3FFu));
+        psx_mod_write_word(pkt + 8u, 0xE4000000u | ((y1 & 0x1FFu) << 10) | (x1 & 0x3FFu));
+    }
+}
+#define XP_ENV_P1 0x23C4u   /* view 1's (player 1) */
+#define XP_ENV_P2 0x2404u   /* view 0's (player 2) */
+
+/* The game's own views this frame (players 1-2's quarters): where their
+ * packets start and the quarter's visible span (native x), for the
+ * widescreen plugin's particles (the winner's stars). */
+static uint32_t s_qv_start[2];
+static int s_qv_lo[2], s_qv_hi[2], s_qv_n;
+static int s_in_quad_pass;
+/* The views' particles (0x800D7878, 16 of 16 bytes: x in 16ths at +0, the
+ * view at +15) are placed once, at the race's load, over the screen's
+ * width (0..511), and then only wander a little, wrapped at their view's
+ * rectangle's edges: in a quarter they stayed in its right or left part.
+ * Spread evenly over the view's rectangle when its stars or snow start. */
+static void xp_spread(uint8_t* t, int i, int j, int n, int x0, int w) {   /* the view's j-th of n */
+    const int step = w / n > 0 ? w / n : 1;
+    const int x = (x0 + j * w / n + (i * 13) % step) * 16;
+    t[i * 16] = (uint8_t)(x & 0xFF);
+    t[i * 16 + 1] = (uint8_t)((x >> 8) & 0xFF);
+}
+static void xp_spread_main(int view) {
+    const uint32_t rect = psx_mod_read_word(0x800A97DCu + 4u * (uint32_t)view);
+    if (rect < 0x80000000u || rect >= 0x80200000u) return;
+    const int x0 = (int16_t)psx_mod_read_half(rect), x1 = (int16_t)psx_mod_read_half(rect + 4u);
+    int n = 0, j = 0;
+    for (int i = 0; i < 16; ++i) n += psx_mod_read_byte(XP_MARKS + 16u * (uint32_t)i + 15u) == (uint32_t)view;
+    for (int i = 0; i < 16; ++i) {
+        if (psx_mod_read_byte(XP_MARKS + 16u * (uint32_t)i + 15u) != (uint32_t)view) continue;
+        uint8_t t[256];
+        xp_spread(t, i, j++, n, x0, x1 - x0 + 1);
+        psx_mod_write_byte(XP_MARKS + 16u * (uint32_t)i, t[i * 16]);
+        psx_mod_write_byte(XP_MARKS + 16u * (uint32_t)i + 1u, t[i * 16 + 1]);
+    }
+}
+static void xp_quarter_rect_wide(int q, int16_t r[8]);
+static int xp_quarter(int p);
+static void xp_spread_slot(int slot) {
+    int16_t r[8];
+    xp_quarter_rect_wide(xp_quarter(2 + slot), r);
+    int n = 0, j = 0;
+    for (int i = 0; i < 16; ++i) n += s_quad_marks[slot][i * 16 + 15] == 1u;
+    for (int i = 0; i < 16; ++i)
+        if (s_quad_marks[slot][i * 16 + 15] == 1u) xp_spread(s_quad_marks[slot], i, j++, n, r[0], r[2] - r[0] + 1);
+}
+
+static void xp_draw_seq_hook(struct CPUState* cpu, uint32_t address) {
+    (void)address;
+    if (cpu->pc != 0) return;
+    s_qv_n = 0;
+    const int was = s_quad;
+    s_quad = xp_quad_wanted();
+    if (s_quad) {
+        xp_rect_capture();
+        int16_t r[8];
+        xp_quarter_rect(xp_quarter(0), r); xp_env_patch(XP_ENV_P1, r);
+        xp_quarter_rect_wide(xp_quarter(0), r); xp_rect_write(XP_RECT_P1, r);
+        xp_quarter_rect(xp_quarter(1), r); xp_env_patch(XP_ENV_P2, r);
+        xp_quarter_rect_wide(xp_quarter(1), r); xp_rect_write(XP_RECT_P2, r);
+        static int8_t s_kind[2] = { -1, -1 };
+        static uint32_t s_state;
+        static uint8_t s_fin[2];
+        const uint32_t state = psx_mod_read_word(0x800AA00Cu);
+        const int start = state != s_state || !was;
+        s_state = state;
+        if (start) for (int i = 0; i < 2; ++i) s_quad_marks_ok[i] = 0;   /* a new race: theirs anew */
+        for (int v = 0; v < 2; ++v) {
+            const int8_t kind = (int8_t)psx_mod_read_byte(0x800A9D3Cu + (uint32_t)v);
+            if (start || (s_kind[v] == -1 && kind != -1)) xp_spread_main(v);
+            s_kind[v] = kind;
+        }
+        for (int i = 0; i < 2; ++i) {
+            const uint8_t fin = (uint8_t)psx_mod_read_byte(XP_KARTS + (2u + (uint32_t)i) * XP_KART_STRIDE + 0x316u);
+            if (s_quad_marks_ok[i] && fin && !s_fin[i]) xp_spread_slot(i);
+            s_fin[i] = fin;
+        }
+    } else if (was) {
+        xp_rect_write(XP_RECT_P1, k_rect_p1); xp_env_patch(XP_ENV_P1, k_rect_p1);
+        xp_rect_write(XP_RECT_P2, k_rect_p2); xp_env_patch(XP_ENV_P2, k_rect_p2);
+        for (int i = 0; i < 2; ++i) s_quad_cam_ok[i] = s_quad_marks_ok[i] = 0;
+    }
+}
+
+static int xp_from_render(const struct CPUState* cpu) {
+    return cpu->gpr[31] >= XP_RENDER_FN && cpu->gpr[31] < XP_RENDER_END;
+}
+
+int tsr_quad_span(uint32_t a, int *lo, int *hi) {
+    if (!s_quad) return 0;
+    int found = -1;
+    for (int i = 0; i < s_qv_n; ++i) if (a >= s_qv_start[i]) found = i;
+    if (found < 0) return 0;
+    *lo = s_qv_lo[found]; *hi = s_qv_hi[found];
+    return 1;
+}
+static void xp_render_hook(struct CPUState* cpu, uint32_t address) {
+    (void)address;
+    if (cpu->pc != 0 || !s_quad) return;
+    if (!s_in_quad_pass && s_qv_n < 2) {
+        const int cx = (int16_t)psx_mod_read_half(XP_CLIP_CX), m = xp_reveal();
+        s_qv_start[s_qv_n] = psx_mod_read_word(0x800A9F4Cu);
+        s_qv_lo[s_qv_n] = cx < 256 ? -m : 256;
+        s_qv_hi[s_qv_n] = cx < 256 ? 255 : 511 + m;
+        s_qv_n++;
+    }
+    gte_write_ctrl(cpu, 26, XP_FOCAL / 2u);
+    s_quad_h = 1;
+    xp_ranks_fake();
+    /* The object culls (karts, crates: 0x80042420 ...) project with the
+     * game's own focal length, twice the quarter's: their screen edges
+     * would cut objects still well inside the quarter. Open them (the
+     * renderer's scissor keeps each quarter to its own area); 0x800636D8
+     * writes them again for the next view. */
+    psx_mod_write_half(XP_CLIP_X0, (uint16_t)(int16_t)-2048);
+    psx_mod_write_half(XP_CLIP_X1, 2047u);
+    psx_mod_write_half(XP_CLIP_Y0, (uint16_t)(int16_t)-2048);
+    psx_mod_write_half(XP_CLIP_Y1, 2047u);
+}
+
+/* The markers' projection 0x80052D54(x, y, z, view): camera [view] and the
+ * centre of view table [view], the game's focal length (160). Quarters:
+ * the camera being drawn (0x800A9EC8), the quarter's centre (the clip
+ * globals) and half the focal length (the quarters' GTE H). Outputs: the
+ * offsets 0x800A9E84 / 0x800A9E8C, the screen position 0x800A9D88 / 8C. */
+#define XP_PROJECT_FN 0x80052D54u
+static uint32_t s_vt[2];
+static int s_vt_saved;
+static void xp_vt_restore(void) {   /* (the view table back, the frame drawn) */
+    if (!s_vt_saved) return;
+    psx_mod_write_word(0x800A97DCu, s_vt[0]);
+    psx_mod_write_word(0x800A97E0u, s_vt[1]);
+    s_vt_saved = 0;
+}
+/* The game's own projection runs (its result is what the markers' drawing
+ * goes by); for it, camera [view]'s first two matrix rows are halved (half
+ * the focal length: the quarters' GTE H) and view table [view] is the
+ * quarter being drawn (its centre; the drawer 0x80079544 keeps the marker
+ * inside it). Put back at the next projection, the HUD, the flip. */
+static int16_t s_pm_rows[6];
+static uint32_t s_pm_cam;   /* 0: nothing to put back */
+static void xp_project_restore(void) {
+    if (s_pm_cam) {
+        for (uint32_t i = 0; i < 6u; ++i) psx_mod_write_half(s_pm_cam + 2u * i, (uint16_t)s_pm_rows[i]);
+        s_pm_cam = 0;
+    }
+    xp_vt_restore();
+}
+static void xp_project_hook(struct CPUState* cpu, uint32_t address) {
+    (void)address;
+    if (cpu->pc != 0) return;
+    xp_project_restore();
+    xp_rank_text_restore();   /* the last marker's text, before the next marker's arrow */
+    if (!s_quad || !s_quad_h) return;
+    const uint32_t idx = cpu->gpr[7];
+    if (idx > 1u) return;
+    const uint32_t cam = XP_CAMS + idx * XP_CAM_SIZE;
+    for (uint32_t i = 0; i < 6u; ++i) {
+        s_pm_rows[i] = (int16_t)psx_mod_read_half(cam + 2u * i);
+        psx_mod_write_half(cam + 2u * i, (uint16_t)(int16_t)(s_pm_rows[i] / 2));
+    }
+    s_pm_cam = cam;
+    const uint32_t e = 0x800A97DCu + 4u * idx;
+    const uint32_t rect = psx_mod_read_half(XP_RECT_P1 + 8u) == psx_mod_read_half(XP_CLIP_CX)
+                       && psx_mod_read_half(XP_RECT_P1 + 10u) == psx_mod_read_half(XP_CLIP_CY) ? XP_RECT_P1 : XP_RECT_P2;
+    if (psx_mod_read_word(e) != rect) {
+        if (!s_vt_saved) { s_vt[0] = psx_mod_read_word(0x800A97DCu); s_vt[1] = psx_mod_read_word(0x800A97E0u); s_vt_saved = 1; }
+        psx_mod_write_word(e, rect);
+    }
+}
+
+static void xp_set_offset_hook(struct CPUState* cpu, uint32_t address) {
+    (void)address;
+    if (cpu->pc != 0 || !s_quad || !xp_from_render(cpu)) return;
+    cpu->gpr[4] = (uint32_t)(int32_t)(int16_t)psx_mod_read_half(XP_CLIP_CX);
+    cpu->gpr[5] = (uint32_t)(int32_t)(int16_t)psx_mod_read_half(XP_CLIP_CY);
+}
+
+static void xp_scene_clip_hook(struct CPUState* cpu, uint32_t address) {
+    (void)address;
+    if (cpu->pc != 0 || !s_quad || !xp_from_render(cpu)) return;
+    const int m = psx_mod_widescreen_x_margin() > 0 ? (int)psx_mod_widescreen_x_margin() : 0;
+    cpu->gpr[4] = (uint32_t)((int)(int16_t)psx_mod_read_half(XP_CLIP_X0) - m);       /* x from */
+    cpu->gpr[5] = (uint32_t)((int)(int16_t)psx_mod_read_half(XP_CLIP_X1) + 1 + m);   /* x to */
+    cpu->gpr[6] = (uint32_t)(int)(int16_t)psx_mod_read_half(XP_CLIP_Y0);
+    cpu->gpr[7] = (uint32_t)((int)(int16_t)psx_mod_read_half(XP_CLIP_Y1) + 1);
+}
+
+/* the views drawn: the whole screen's environment (the HUD) at the game's focal length */
+static void xp_full_env_hook(struct CPUState* cpu, uint32_t address) {
+    (void)address;
+    if (cpu->pc != 0 || !s_quad_h) return;
+    xp_project_restore();
+    xp_ranks_restore();
+    gte_write_ctrl(cpu, 26, XP_FOCAL);
+    s_quad_h = 0;
+}
+
+/* In the sandbox: player p's view (kart p) drawn into its quarter, from its
+ * own camera copy, as the online player's view (xp_view_pass), then sent. */
+/* The markers over the other karts (and the arrows to those off screen):
+ * worked out while a view is drawn (0x80077FC0, per kart) into a table of
+ * 16 screen positions (0x800D7878, 16 bytes each, +15 the view), drawn the
+ * next frame (0x80077DE8). A quarter's pass runs in the sandbox, which
+ * throws its table away: kept here per quarter, put back for its next pass. */
+
+static void xp_kart_swap(uint32_t a, uint32_t b) {
+    const uint32_t pa = XP_KARTS + a * XP_KART_STRIDE, pb = XP_KARTS + b * XP_KART_STRIDE;
+    for (uint32_t i = 0; i < XP_KART_STRIDE; i += 4u) {
+        const uint32_t t = psx_mod_read_word(pa + i);
+        psx_mod_write_word(pa + i, psx_mod_read_word(pb + i));
+        psx_mod_write_word(pb + i, t);
+    }
+}
+
+
+/* The sections' per-view caches (0x80040A8C: a best-fit block of a0 + 4
+ * rounded halfwords from the 28000-byte heap 0x800ACB30, owner a1, header
+ * +0 used, +2 size in halfwords, +4 owner, *owner = block + 8, body zeroed).
+ * Players 3-4's views start from player 1-2's lists, so each of their passes
+ * swaps most of the visible sections and the game's heap walk, once per
+ * section, costs milliseconds where many rooms show (the attic stairs). Their
+ * passes are undone afterwards, so there the blocks come from a scratch area,
+ * one after the other, reset each pass. */
+#define XP_CACHE_ALLOC  0x80040A8Cu
+#define XP_SCRATCH_SIZE 0x20000u
+static uint32_t s_xp_scratch, s_xp_scratch_used;
+static int s_xp_quad_render;
+static void xp_cache_alloc_hook(struct CPUState* cpu, uint32_t address) {
+    (void)address;
+    if (!s_xp_quad_render) return;
+    if (!s_xp_scratch) s_xp_scratch = psx_mod_memory_alloc(XP_SCRATCH_SIZE, 16u);   /* first use: in a race */
+    if (!s_xp_scratch) return;
+    const uint32_t owner = cpu->gpr[5];
+    const uint32_t n = ((((uint32_t)(int16_t)cpu->gpr[4] + 1u) & 0xFFFEu) + 4u) & 0xFFFFu;   /* halfwords */
+    if (s_xp_scratch_used + n * 2u > XP_SCRATCH_SIZE) return;   /* full: the game's own */
+    const uint32_t b = s_xp_scratch + s_xp_scratch_used;
+    s_xp_scratch_used += n * 2u;
+    psx_mod_write_half(b, 1u);
+    psx_mod_write_half(b + 2u, n);
+    psx_mod_write_word(b + 4u, owner);
+    psx_mod_write_word(owner, b + 8u);
+    for (uint32_t i = 0; i < (n - 4u) / 2u; ++i) psx_mod_write_word(b + 8u + 4u * i, 0u);
+    cpu->gpr[2] = b;
+    psx_mod_finish_function();
+}
+static int xp_quad_pass(struct CPUState* cpu, void* user) {
+    const int p = (int)(uintptr_t)user;
+    s_in_quad_pass = 1;
+    const uint32_t k = (uint32_t)p, slot = (uint32_t)(p - 2);
+    const uint32_t cam = XP_CAMS + XP_CAM_SIZE;   /* camera 1, which view 0 draws */
+    cpu->gpr[29] -= 0x400u;
+    const uint8_t area1 = psx_mod_read_byte(XP_KARTS + XP_KART_STRIDE + XP_KART_AREA);
+    if (!s_quad_cam_ok[slot]) {
+        for (uint32_t i = 0; i < XP_CAM_SIZE; ++i) s_quad_cam[slot][i] = psx_mod_read_byte(cam + i);
+        s_quad_area[slot] = psx_mod_read_half(XP_AREA_TBL + 2u);
+        s_quad_cam_ok[slot] = 1;
+    }
+    for (uint32_t i = 0; i < XP_CAM_SIZE; ++i) psx_mod_write_byte(cam + i, s_quad_cam[slot][i]);
+    /* the camera follows its kart through the track's areas (slot 1 of the
+     * current-area table, walked from kart 1's area): its own, before it moves */
+    psx_mod_write_half(XP_AREA_TBL + 2u, s_quad_area[slot]);
+    psx_mod_write_byte(XP_KARTS + XP_KART_STRIDE + XP_KART_AREA,
+                       psx_mod_read_byte(XP_KARTS + k * XP_KART_STRIDE + XP_KART_AREA));
+    extern void tsr_native_scene_camera_key(uint32_t key);
+    tsr_native_scene_camera_key(0xC0000000u + k);   /* its own camera easing, not player 2's */
+    /* paused (0x800A9C60, the race's clock stopped, 0x80061698): its camera
+     * and particles stay, as players 1-2's */
+    const int moved = psx_mod_read_half(0x800A9C60u) == 0;
+    if (moved) xp_call(cpu, XP_CAM_FN, cam, XP_KARTS + k * XP_KART_STRIDE, 0);
+    for (uint32_t i = 0; i < XP_CAM_SIZE; ++i) s_quad_cam[slot][i] = psx_mod_read_byte(cam + i);
+    const uint32_t buf = psx_mod_read_word(XP_BUF);
+    xp_call(cpu, XP_CLEAR_OT_FN, buf + 0x2B4u, 0x824u, 0);
+    psx_mod_write_word(XP_PRIM_PTR, buf + 0x2504u);
+    psx_mod_write_word(0x800A9DF8u, buf + 0x118C4u);
+    psx_mod_write_word(0x800A9DCCu, buf == 0x80193518u ? 0x801A57D0u : 0x801D768Cu);
+    psx_mod_write_word(0x800A9DE4u, buf == 0x80193518u ? 0x801D768Cu : 0x801A57D0u);
+    psx_mod_write_half(0x800A9BB4u, 0xFFFFu);
+    psx_mod_write_word(0x800A9B10u, buf + 0x2C4u);
+    { extern void tsr_native_scene_new_frame(void); tsr_native_scene_new_frame(); }
+    psx_mod_write_byte(XP_VIEW_INDEX, 0);
+    psx_mod_write_byte(XP_CUR_AREA, 1);
+    psx_mod_write_half(XP_AREA_TBL + 2u, s_quad_area[slot]);
+    psx_mod_write_byte(XP_KARTS + XP_KART_STRIDE + XP_KART_AREA,
+                       psx_mod_read_byte(XP_KARTS + k * XP_KART_STRIDE + XP_KART_AREA));
+    psx_mod_write_word(XP_CUR_CAM, cam);
+    { int16_t r[8]; xp_quarter_rect(xp_quarter(p), r); xp_env_patch(XP_ENV_P2, r);
+      xp_quarter_rect_wide(xp_quarter(p), r); xp_rect_write(XP_RECT_P2, r); }   /* view 0's: the quarter */
+    xp_call(cpu, XP_VIEW_SETUP, cam, 0, 0);
+    psx_mod_write_byte(XP_VIEW_INDEX, 0);
+    xp_call(cpu, XP_VIEW_ENV0, 0, 0, 0);
+    xp_call(cpu, XP_VIEW_ENV1, 0, 0, 0);
+    xp_call(cpu, XP_DRAWENV_FN, psx_mod_read_word(XP_DRAWENVS), 0, 0);
+    xp_call(cpu, XP_BG_FN, 0, 0, 0xFFu);
+    /* The kart markers (and the rank over the leader) are worked out per
+     * kart while the view is drawn: kart index == the drawn view (byte
+     * 0x800A9EC4) is the view's own, no marker over it. Player 2's view is
+     * view 1: this kart takes kart 1's place for the drawing (sandboxed). */
+    psx_mod_write_byte(0x800A9EC4u, 1u);
+    xp_kart_swap(1u, k);
+    psx_mod_write_byte(XP_KARTS + XP_KART_STRIDE + 0x90u, 1u);
+    psx_mod_write_byte(XP_KARTS + k * XP_KART_STRIDE + 0x90u, (uint8_t)k);
+    psx_mod_write_byte(XP_KARTS + k * XP_KART_STRIDE + XP_KART_AREA, area1);   /* player 2's kart: its own area */
+    {   /* the karts' race positions (a byte each, by kart): swapped with them */
+        const uint8_t r1 = psx_mod_read_byte(0x800BE0F9u), rk = psx_mod_read_byte(0x800BE0F8u + k);
+        psx_mod_write_byte(0x800BE0F9u, rk);
+        psx_mod_write_byte(0x800BE0F8u + k, r1);
+    }
+    if (!s_quad_marks_ok[slot]) {   /* its own particles: the game's, all its view's, spread over the quarter */
+        for (uint32_t i = 0; i < XP_MARKS_SIZE; ++i)
+            s_quad_marks[slot][i] = psx_mod_read_byte(XP_MARKS + i);   /* half of them view 1's: as many as a view of the game's */
+        xp_spread_slot(slot);
+    }
+    for (uint32_t i = 0; i < XP_MARKS_SIZE; ++i) psx_mod_write_byte(XP_MARKS + i, s_quad_marks[slot][i]);
+    /* the view's particles (the stars of a player past the line, snow):
+     * the game moves and spawns them once a frame for its two views
+     * (0x800779A8, view 1's kind from kart 1, here this player's) */
+    if (moved && s_xp_flips != s_quad_fx_flip[slot]) {
+        s_quad_fx_flip[slot] = s_xp_flips;
+        xp_call(cpu, XP_FX_UPDATE_FN, 0, 0, 0);
+    }
+    s_xp_quad_render = 1; s_xp_scratch_used = 0;
+    xp_call(cpu, XP_RENDER_FN, 0, 0, 0);
+    s_xp_quad_render = 0;
+    xp_project_restore();
+    xp_ranks_restore();
+    for (uint32_t i = 0; i < XP_MARKS_SIZE; ++i) s_quad_marks[slot][i] = psx_mod_read_byte(XP_MARKS + i);
+    s_quad_marks_ok[slot] = 1;
+    s_in_quad_pass = 0;
+    s_quad_area[slot] = psx_mod_read_half(XP_AREA_TBL + 2u);
+    tsr_native_scene_camera_key(0);
+    gte_write_ctrl(cpu, 26, XP_FOCAL);
+    s_quad_h = 0;
+    s_xp_drawing = 1;
+    psx_mod_write_word(0x1F801814u, 0x04000002u);
+    psx_mod_write_word(0x1F8010A0u, (buf + 0x2340u) & 0xFFFFFFu);
+    psx_mod_write_word(0x1F8010A4u, 0);
+    psx_mod_write_word(0x1F8010A8u, 0x01000401u);
+    s_xp_drawing = 0;
+    return 1;
+}
+
+/* In the sandbox, after the quarters: the game's HUD again on top (the bar
+ * across the middle, the players' parts next to it, which the bottom
+ * quarters covered; its bar draws every player's face, players 3-4's too:
+ * game.toml humans-*), from the game's own state (the cameras as the game
+ * has them: the quarters' passes borrow camera 1). */
+static int xp_quad_hud_pass(struct CPUState* cpu, void* user) {
+    (void)user;
+    cpu->gpr[29] -= 0x400u;
+    const uint32_t buf = psx_mod_read_word(XP_BUF);
+    xp_call(cpu, XP_CLEAR_OT_FN, buf + 0x2B4u, 0x824u, 0);
+    psx_mod_write_word(XP_PRIM_PTR, buf + 0x2504u);
+    psx_mod_write_word(0x800A9DF8u, buf + 0x118C4u);
+    psx_mod_write_word(0x800A9DCCu, buf == 0x80193518u ? 0x801A57D0u : 0x801D768Cu);
+    psx_mod_write_word(0x800A9DE4u, buf == 0x80193518u ? 0x801D768Cu : 0x801A57D0u);
+    psx_mod_write_half(0x800A9BB4u, 0xFFFFu);
+    psx_mod_write_word(0x800A9B10u, buf + 0x2C4u);
+    s_quad_hud = 1;
+    xp_call(cpu, XP_FULL_ENV_FN, 0, 0, 0);
+    xp_call(cpu, XP_HUD_FN, 0, 0, 0);
+    sketch_flush();
+    s_quad_hud = 0;
+    s_xp_drawing = 1;
+    psx_mod_write_word(0x1F801814u, 0x04000002u);
+    psx_mod_write_word(0x1F8010A0u, (buf + 0x2340u) & 0xFFFFFFu);
+    psx_mod_write_word(0x1F8010A4u, 0);
+    psx_mod_write_word(0x1F8010A8u, 0x01000401u);
+    s_xp_drawing = 0;
+    return 1;
+}
+
+/* The screen transition's star (ten flat quads, the frame's last packets,
+ * see the widescreen plugin's star_wipe_widen): drawn again over the
+ * quarters, from its first packet to the end of the game's list. */
+static uint32_t xp_star_find(void) {
+    const uint32_t cur = psx_mod_read_word(0x800A9F4Cu);
+    for (uint32_t a = cur - 10u * 24u; a + 0x4000u >= cur && a >= 0x80010000u; a -= 4u) {
+        int ok = 1;
+        for (uint32_t i = 0; i < 10u && ok; ++i) {
+            const uint32_t p = a + i * 24u, q = i + 1u < 10u ? p + 24u : a;
+            if ((psx_mod_read_word(p) >> 24) != 5u || (psx_mod_read_word(p + 4u) >> 24) != 0x28u) ok = 0;
+            else if (psx_mod_read_word(p + 16u) != psx_mod_read_word(q + 8u) ||
+                     psx_mod_read_word(p + 20u) != psx_mod_read_word(q + 12u)) ok = 0;
+        }
+        if (ok) return a;
+    }
+    return 0;
+}
+/* the first packet, in the frame's drawing order (its OT chain), of the
+ * clouds or the star; else the star */
+static uint32_t s_over_rest[8]; static int s_over_rest_n;   /* the lists after the overlay's */
+/* The star's ten quads go into one OT slot one by one, so the list runs
+ * from the last one down to the first and on to the clouds of the sky
+ * around the star (drawn after them in the same slot): drawn again from the
+ * last quad. */
+static uint32_t xp_overlay_find(uint32_t star) {
+    s_over_rest_n = 0;
+    if (!star) return 0;
+    const uint32_t last = star + 9u * 24u;
+    uint32_t p = last;
+    for (int n = 0; n < 16 && p >= 0x80000000u && p < 0x80200000u; ++n) {
+        if (p == star) return last;
+        const uint32_t t = psx_mod_read_word(p);
+        if ((t & 0xFFFFFFu) == 0xFFFFFFu) break;
+        p = 0x80000000u | (t & 0xFFFFFFu);
+    }
+    return star;
+}
+static int xp_star_pass(struct CPUState* cpu, void* user) {
+    (void)cpu;
+    const uint32_t first = (uint32_t)(uintptr_t)user;
+    /* the whole screen to draw in (the passes left the last quarter's
+     * area and offset): a little list of its own in front, past the
+     * frame's packets */
+    uint32_t start = first;
+    {
+        const uint32_t buf = psx_mod_read_word(XP_BUF), cur = psx_mod_read_word(0x800A9F4Cu);
+        const uint32_t e5 = psx_mod_read_word(buf + XP_ENV_P1 + 12u);
+        if ((e5 >> 24) == 0xE5u && cur >= 0x80000000u && cur + 16u < 0x80200000u) {
+            const uint32_t bx = e5 & 0x7FFu, by = (e5 >> 11) & 0x7FFu;
+            psx_mod_write_word(cur, (3u << 24) | (first & 0xFFFFFFu));
+            psx_mod_write_word(cur + 4u, 0xE3000000u | ((by & 0x1FFu) << 10) | (bx & 0x3FFu));
+            psx_mod_write_word(cur + 8u, 0xE4000000u | (((by + 255u) & 0x1FFu) << 10) | ((bx + 511u) & 0x3FFu));
+            psx_mod_write_word(cur + 12u, e5);
+            start = cur;
+        }
+    }
+    s_xp_drawing = 1;
+    for (int k = -1; k < s_over_rest_n; ++k) {
+        psx_mod_write_word(0x1F801814u, 0x04000002u);
+        psx_mod_write_word(0x1F8010A0u, (k < 0 ? start : s_over_rest[k]) & 0xFFFFFFu);
+        psx_mod_write_word(0x1F8010A4u, 0);
+        psx_mod_write_word(0x1F8010A8u, 0x01000401u);
+    }
+    s_xp_drawing = 0;
+    return 1;
+}
+
 /* ---- players 3 and 4: their characters ------------------------------------
  *
  * On the two-player character select (its cursors move in 0x8006E63C, every
@@ -2678,16 +3530,178 @@ static int xp_view_pass(struct CPUState* cpu, void* user) {
  * game's frame (the game's text drawer, its state put back). */
 #define XP_PICK       0x800AA0C8u   /* byte per player 3-4: character + 1, 0 = the game's own */
 #define XP_PREV       0x800AA0BCu   /* halfword per player 3-4: the buttons the select saw last */
+#define XP_READY      0x800AA0CAu   /* byte per player 3-4: their character confirmed */
+#define XP_P_READY    0x800A9E5Au   /* byte per player 1-2: their character confirmed (the game's) */
+#define XP_CAN_PICK   0x8006F8CCu   /* (player): may players 1-2 confirm their cursor's character */
+#define XP_SEL_INIT   0x8006F6F0u   /* (players): the select starts (players 1-2's confirmations cleared) */
 #define XP_KART_INIT  0x800667E8u
 #define XP_CHARSEL    0x8006E63Cu   /* a player's cursor on the select (also the pause menu: level test) */
 #define XP_P_CHARS    0x800A97F0u   /* players 1-2's characters */
 #define XP_NAMES      0x8009D1B0u   /* six name pointers (languages) per character */
 #define XP_NCHARS     12
 #define XP_CHAR_SKIP  10            /* never drawn by the game's own pick either */
+#ifndef XP_PROMPT_RISE
+#define XP_PROMPT_RISE 52          /* lines from a spot's camera target (the head) up to the prompt's middle */
+#define XP_PROMPT_DROP 24          /* lines from the feet down to the prompt's middle */
+#define XP_PROMPT_STACK 50         /* lines between player 1's (2's) prompt and player 3's (4's) on one character */
+#endif
 static uint32_t s_xp_flips;                        /* frames shown (the flip hook) */
-static uint32_t s_xp_charsel_seen = 0x80000000u;   /* s_xp_flips of the last select frame */
+static uint32_t s_xp_charsel_seen = 0x80000000u;   /* s_xp_flips of the last select frame (its confirm step ran) */
+static int s_xp_back;                               /* players 3-4 pressed BACK: leave the select */
 static uint32_t s_xp_text_a3, s_xp_text_args[4];  /* a menu text's drawer arguments */
 static int s_xp_text_ok;
+
+/* Players 1-2's prompt on the select (0x80034E0C, per player: the number in
+ * the middle, the name under it, BACK over it and the pad glyphs around it,
+ * each part one call of the text drawer at an offset from the middle):
+ * player 1's, the first drawn in a frame, kept part by part (string, colour,
+ * offset) and drawn again for players 3-4 with their number and name. */
+typedef struct { uint32_t ra, a0, a3, st[4]; int16_t dx, dy; } XpPart;
+static uint32_t s_xp_prompt_frame = 0xFFFFFFFFu;
+static int s_xp_prompt_x, s_xp_prompt_y, s_xp_prompt_first;
+static int s_xp_prompt2_x, s_xp_prompt2_y;           /* player 2's prompt's middle */
+/* A prompt swells when its player moves: size s1 = base + base * max(0, 25 -
+ * counter) / 100 (0x80035088), the counter (0x800A9B98 + 4 * player) set to
+ * 0 by a move and advanced by the frame step 0x800A9B94. The size sets the
+ * parts' offsets from the middle and their last two drawer arguments
+ * (s1 * 5 / 16 and s1 / 2). Players 3-4's counters: XP_ANIM. */
+#define XP_SWELL      0x800A9B98u
+#define XP_SWELL_STEP 0x800A9B94u
+#define XP_SWELL_END  25
+#define XP_ANIM       0x800AA0CCu   /* halfword per player 3-4: their prompt's counter */
+#define XP_CANCEL_TEXT 0x8009D5D0u  /* the prompt's CANCEL, a pointer per language */
+static uint32_t s_xp_prompt2_frame = 0xFFFFFFFFu;
+
+/* Two kept prompts: a player choosing (0) and one who confirmed (1: the
+ * game then draws CANCEL over it, the Cross glyph under it and no name).
+ * Each is taken from player 1's or player 2's prompt in that state, at rest
+ * (game.toml "charsel-back-*": a choosing prompt always shows BACK)
+ * (just after a move it swells: its size from the counter 0x800A9B98, and
+ * players 3-4 have their own). */
+static XpPart s_xp_tmpl[2][8];
+static int s_xp_tmpl_n[2], s_xp_tmpl_base[2];
+static int s_xp_cap_state = -1, s_xp_cap_x, s_xp_cap_y;
+
+static void xp_prompt_note(struct CPUState* cpu, uint32_t ra) {
+    if (s_xp_flips - s_xp_charsel_seen >= 4u) return;   /* the character select only */
+    const int x = (int)(int16_t)cpu->gpr[5], y = (int)(int16_t)cpu->gpr[6];
+    if (ra == RA_NUMBER) {
+        s_xp_prompt_first = s_xp_prompt_frame != s_xp_flips;   /* player 1's: the frame's first */
+        s_xp_prompt_frame = s_xp_flips;
+        const uint32_t pl = s_xp_prompt_first ? 0u : 1u;
+        if (pl == 0u) { s_xp_prompt_x = x; s_xp_prompt_y = y; }
+        else { s_xp_prompt2_x = x; s_xp_prompt2_y = y; s_xp_prompt2_frame = s_xp_flips; }
+        s_xp_cap_state = -1;
+        if ((int32_t)psx_mod_read_word(XP_SWELL + 4u * pl) < XP_SWELL_END) return;
+        const int st = psx_mod_read_byte(XP_P_READY + pl) != 0;
+        s_xp_cap_state = st;
+        s_xp_tmpl_n[st] = 0;
+        s_xp_tmpl_base[st] = (int)(int16_t)psx_mod_read_half(0x800A9594u)   /* gp+1860 */;
+        s_xp_cap_x = x; s_xp_cap_y = y;
+    } else if (s_xp_prompt_frame != s_xp_flips || s_xp_cap_state < 0) {
+        return;
+    }
+    const int st = s_xp_cap_state;
+    if (s_xp_tmpl_n[st] >= 8) return;
+    XpPart* p = &s_xp_tmpl[st][s_xp_tmpl_n[st]++];
+    p->ra = ra; p->a0 = cpu->gpr[4]; p->a3 = cpu->gpr[7];
+    for (int i = 0; i < 4; i++) p->st[i] = psx_mod_read_word(cpu->gpr[29] + 16u + 4u * (uint32_t)i);
+    p->dx = (int16_t)(x - s_xp_cap_x); p->dy = (int16_t)(y - s_xp_cap_y);
+}
+
+/* The select's characters stand along the window sill, one spot per cursor
+ * place (0x800A592C: cursor place -> character), left to right; the one-player
+ * select's camera targets them from the level's table (0x800CCEF8 -> per place: the
+ * target x,y,z, then the camera's x,y,z, int32). A character not picked
+ * stands at its spot: players 3-4's prompts are drawn over it, projected
+ * with the frame's camera (kept at the scenery draw 0x80043538: the view's
+ * matrix copy at +96, its first row carrying the widescreen X scale like
+ * the prompts' frame, the camera at +80, the GTE's projection). Only unlocked characters stand
+ * there (0x800D83F4 + 8 * character). */
+#define XP_CURSOR_CHARS 0x800A592Cu
+#define XP_SPOTS_PTR    0x800CCEF8u   /* -> the level's camera spots: a count word, then the spots */
+#define XP_UNLOCKED     0x800D83F4u
+#define XP_SCENE_DRAW   0x80043538u
+#define XP_VIEW         0x1F800374u
+static float s_xp_cam_m[9], s_xp_cam_p[3], s_xp_cam_h, s_xp_cam_ofx, s_xp_cam_ofy;
+static uint32_t s_xp_cam_frame = 0x80000000u;
+
+static void xp_scene_draw_hook(struct CPUState* cpu, uint32_t address) {
+    (void)address;
+    if (s_xp_flips - s_xp_charsel_seen >= 4u) return;
+    float m[9];
+    for (int i = 0; i < 9; i++) m[i] = (float)(int16_t)psx_mod_read_half(XP_VIEW + 96u + 2u * (uint32_t)i) / 4096.0f;
+    const float r0 = sqrtf(m[0] * m[0] + m[1] * m[1] + m[2] * m[2]);
+    const float r1 = sqrtf(m[3] * m[3] + m[4] * m[4] + m[5] * m[5]);
+    const float h = (float)(cpu->gte_ctrl[26] & 0xFFFFu);
+    if (r0 <= 0.0f || r1 <= 0.0f || h <= 0.0f) return;
+    /* (the first row keeps its widescreen scale: the prompts are placed in
+     * the same widened frame as the scenery) */
+    memcpy(s_xp_cam_m, m, sizeof m);
+    for (int i = 0; i < 3; i++)
+        s_xp_cam_p[i] = (float)(int32_t)psx_mod_read_word(XP_VIEW + 80u + 4u * (uint32_t)i);
+    s_xp_cam_h = h;
+    s_xp_cam_ofx = (float)(int32_t)cpu->gte_ctrl[24] / 65536.0f;
+    s_xp_cam_ofy = (float)(int32_t)cpu->gte_ctrl[25] / 65536.0f;
+    s_xp_cam_frame = s_xp_flips;
+}
+
+static int xp_char_place(int c) {   /* the character's cursor place, -1 none */
+    for (int i = 0; i < XP_NCHARS; ++i)
+        if ((int)psx_mod_read_byte(XP_CURSOR_CHARS + (uint32_t)i) == c) return i;
+    return -1;
+}
+
+static int xp_char_unlocked(int c) {
+    return c >= 0 && c < XP_NCHARS && c != XP_CHAR_SKIP && psx_mod_read_byte(XP_UNLOCKED + 8u * (uint32_t)c) != 0;
+}
+
+/* Where the prompt of a player standing over character c goes (the prompt's
+ * middle, in the select's frame): player 3 over the head (like player 1's,
+ * at the top), player 4 under the feet (like player 2's, at the bottom), a
+ * little aside when that player is on the same character. 0 if it cannot be
+ * placed. */
+#define XP_FLOOR_Y   (-1200.0f)   /* the sill's floor (world y) */
+static int xp_project(const float w[3], float* sx, float* sy) {
+    float p[3];
+    for (int i = 0; i < 3; i++) p[i] = w[i] - s_xp_cam_p[i];
+    const float* m = s_xp_cam_m;
+    const float vx = m[0] * p[0] + m[1] * p[1] + m[2] * p[2];
+    const float vy = m[3] * p[0] + m[4] * p[1] + m[5] * p[2];
+    const float vz = m[6] * p[0] + m[7] * p[1] + m[8] * p[2];
+    if (vz < 16.0f) return 0;
+    *sx = s_xp_cam_ofx + s_xp_cam_h * vx / vz;
+    *sy = s_xp_cam_ofy + s_xp_cam_h * vy / vz;
+    return 1;
+}
+
+static int xp_char_screen(int c, int i, int* x, int* y) {
+    if (s_xp_flips - s_xp_cam_frame >= 4u) return 0;
+    const int place = xp_char_place(c);
+    if (place < 0) return 0;
+    float w[3], sx, sy;
+    const uint32_t spots = psx_mod_read_word(XP_SPOTS_PTR) + 4u;
+    if (spots < 0x80000004u || spots >= 0x80200000u) return 0;
+    for (int k = 0; k < 3; k++)
+        w[k] = (float)(int32_t)psx_mod_read_word(spots + 24u * (uint32_t)place + 4u * (uint32_t)k);
+    if (i == 0) {
+        if (!xp_project(w, &sx, &sy)) return 0;
+        sy -= (float)XP_PROMPT_RISE;   /* over the head */
+    } else {
+        w[1] = XP_FLOOR_Y;
+        if (!xp_project(w, &sx, &sy)) return 0;
+        sy += (float)XP_PROMPT_DROP;   /* under the feet */
+    }
+    /* player 1 (2) on the same character: its prompt is there already;
+     * player 3's goes just under player 1's, player 4's just over player 2's */
+    if ((int)(int8_t)psx_mod_read_byte(XP_P_CHARS + (uint32_t)i) == c) {
+        if (i == 0 && s_xp_prompt_frame - s_xp_flips + 1u <= 1u) { sx = (float)s_xp_prompt_x; sy = (float)(s_xp_prompt_y + XP_PROMPT_STACK); }
+        if (i == 1 && s_xp_prompt2_frame - s_xp_flips + 1u <= 1u) { sx = (float)s_xp_prompt2_x; sy = (float)(s_xp_prompt2_y - XP_PROMPT_STACK); }
+    }
+    *x = (int)lrintf(sx);
+    *y = (int)lrintf(sy);
+    return 1;
+}
 
 static int xp_char_taken(int c, int i) {   /* by players 1-2 or the other extra player */
     if (c == (int)psx_mod_read_byte(XP_P_CHARS) || c == (int)psx_mod_read_byte(XP_P_CHARS + 1u)) return 1;
@@ -2696,63 +3710,265 @@ static int xp_char_taken(int c, int i) {   /* by players 1-2 or the other extra 
     return 0;
 }
 
+/* Another player confirmed character c (players 1-2: the game's flags and
+ * characters; players 3-4: ours). me: 0-1 players 1-2, 2-3 players 3-4. */
+static int xp_char_confirmed(int c, int me) {
+    if (c < 0) return 0;
+    for (int p = 0; p < 2; ++p)
+        if (p != me && psx_mod_read_byte(XP_P_READY + (uint32_t)p) &&
+            (int)(int8_t)psx_mod_read_byte(XP_P_CHARS + (uint32_t)p) == c) return 1;
+    for (int j = 0; j < xp_players(); ++j)
+        if (j + 2 != me && psx_mod_read_byte(XP_READY + (uint32_t)j) &&
+            (int)psx_mod_read_byte(XP_PICK + (uint32_t)j) - 1 == c) return 1;
+    return 0;
+}
+
+/* Players 1-2 confirming: also refused on a character players 3-4 confirmed. */
+static void xp_can_pick_hook(struct CPUState* cpu, uint32_t address) {
+    (void)address;
+    if (!s_xp_online || cpu->pc != 0) return;
+    const int p = (int)(int16_t)cpu->gpr[4];
+    if (p < 0 || p > 1) return;
+    const int c = (int)(int8_t)psx_mod_read_byte(XP_P_CHARS + (uint32_t)p);
+    for (int j = 0; j < xp_players(); ++j)
+        if (psx_mod_read_byte(XP_READY + (uint32_t)j) && (int)psx_mod_read_byte(XP_PICK + (uint32_t)j) - 1 == c) {
+            cpu->gpr[2] = 0;
+            psx_mod_finish_function();
+            return;
+        }
+}
+
+/* The select's camera (0x8006B248(camera out, target out, players)): with two
+ * players it looked between their two characters' spots, so it panned
+ * along the sill as they moved and the characters near the screen's edges
+ * were stretched by the wide view. It now always looks between the sill's
+ * two ends (the view the game gives with the two players there): the whole
+ * sill, still. Table: the level's camera spots (0x800CCEF8 -> count word,
+ * then per place a target x,y,z and a camera x,y,z, int32). */
+#define XP_SEL_CAMERA  0x8006B248u
+static void xp_sel_camera_hook(struct CPUState* cpu, uint32_t address) {
+    (void)address;
+    if (cpu->pc != 0 || (int16_t)cpu->gpr[6] != 2) return;
+    const uint32_t tbl = psx_mod_read_word(XP_SPOTS_PTR);
+    if (tbl < 0x80000000u || tbl >= 0x80200000u) return;
+    const uint32_t cam = cpu->gpr[4], tgt = cpu->gpr[5];
+    const uint32_t a = tbl + 4u, b = tbl + 4u + 24u * (uint32_t)(XP_NCHARS - 1);
+    int32_t t[3], cz;
+    for (uint32_t k = 0; k < 3u; ++k)
+        t[k] = (int32_t)((((int32_t)psx_mod_read_word(a + 4u * k)) << 5) + (((int32_t)psx_mod_read_word(b + 4u * k)) << 5)) >> 1;
+    cz = (int32_t)((((int32_t)psx_mod_read_word(a + 20u)) << 5) + (((int32_t)psx_mod_read_word(b + 20u)) << 5)) >> 1;
+    for (uint32_t k = 0; k < 3u; ++k) psx_mod_write_word(tgt + 4u * k, (uint32_t)t[k]);
+    psx_mod_write_word(cam + 0u, (uint32_t)t[0]);
+    psx_mod_write_word(cam + 4u, (uint32_t)t[1]);
+    psx_mod_write_word(cam + 8u, (uint32_t)(cz - 8192));
+    psx_mod_finish_function();
+}
+
+/* The race waits for players 3-4. The players' confirm step
+ * (0x8006F9BC, each frame on the select) started the race when players 1-2's
+ * confirmations reached the player count (0x800A9794); game.toml patch
+ * "charsel-confirm-*" adds this byte to that count: 1 while players 3-4 are
+ * still choosing, so the game's own last confirmation doesn't start it, and
+ * when players 3-4 confirm last, the race starts here the way the game
+ * does it (the count cleared, the step returning 1). Without this plugin the
+ * byte stays 0: the game as it was. */
+#define XP_SEL_CONFIRM 0x8006F9BCu
+#define XP_SEL_COUNT   0x800A9794u   /* byte: players choosing on the select */
+#define XP_SEL_WAIT    0x800AA0C1u   /* byte: players 3-4 still choosing (game RAM it never uses) */
+#define XP_SEL_DONE    0x800A9F12u   /* gp+0x10C2: confirmations (byte) */
+static void xp_sel_confirm_hook(struct CPUState* cpu, uint32_t address) {
+    (void)address;
+    if (cpu->pc != 0) return;
+    s_xp_charsel_seen = s_xp_flips;   /* the select (the menus' house has other screens) */
+    if (s_xp_back) {
+        /* players 3-4's BACK, as players 1-2's Triangle (0x80071044): the
+         * menu state 0x800A9EF2 = 1 and its two timers 50, the back sound
+         * (s3 = 40) - inside the select's step, which sees the state change
+         * and moves the camera at its pace */
+        s_xp_back = 0;
+        psx_mod_write_half(0x800A9EF2u, 1);
+        psx_mod_write_word(0x800A97B0u, 50);
+        psx_mod_write_word(0x800A97ACu, 50);
+        cpu->gpr[19] = 40;
+        cpu->gpr[2] = 0;
+        psx_mod_finish_function();
+        return;
+    }
+    int wait = 0;
+    if (s_xp_online)
+        for (int j = 0; j < xp_players(); ++j)
+            if (!psx_mod_read_byte(XP_READY + (uint32_t)j)) wait = 1;
+    if (psx_mod_read_byte(XP_SEL_WAIT) != (uint8_t)wait) psx_mod_write_byte(XP_SEL_WAIT, (uint8_t)wait);
+    if (wait || !s_xp_online || xp_players() <= 0) return;
+    const int n = (int)(int8_t)psx_mod_read_byte(XP_SEL_COUNT);
+    if (n <= 0 || n > 2) return;
+    for (int p = 0; p < n; ++p)
+        if (!psx_mod_read_byte(XP_P_READY + (uint32_t)p)) return;
+    /* everyone confirmed, players 3-4 last: the step's own start */
+    psx_mod_write_half(0x800A9BA0u, 0xFFFFu);
+    psx_mod_write_half(0x800A9F6Cu, 0xFFFFu);
+    psx_mod_write_byte(XP_SEL_DONE, (uint8_t)n);
+    psx_mod_write_byte(XP_SEL_COUNT, 0);
+    cpu->gpr[2] = 1;
+    psx_mod_finish_function();
+}
+
+/* The select starting: players 3-4's confirmations cleared with the game's. */
+#define XP_SEL_FROM_1P 0x80070DC8u   /* return of the main menu's "1 PLAYER" select start */
+#define XP_SEL_FROM_2P 0x80070E6Cu   /* return of its "2 PLAYERS" one */
+static void xp_sel_init_hook(struct CPUState* cpu, uint32_t address) {
+    (void)address;
+    if (cpu->pc != 0) return;
+    for (uint32_t j = 0; j < 2u; ++j) {
+        psx_mod_write_byte(XP_READY + j, 0);
+        psx_mod_write_half(XP_ANIM + 2u * j, 0);   /* their prompts swell as they first show, as players 1-2's */
+    }
+    /* the two-player select (a0 = 2) with 3-4 players chosen on the main
+     * menu: they join it, on this PC; the one-player select or 2 chosen:
+     * not (an online session sets its own players) */
+    if (s_xp_fake4 || s_state != ST_OFF) return;
+    /* only from the main menu's choice (1 or 2 players): the select is also
+     * started again on the way into the race (0x80081BCC, 0x80084C8C), which
+     * ended the session there and gave karts 3-4 random characters */
+    const uint32_t ra = cpu->gpr[31];
+    say("players 3-4: select starts (from %08X, a0 %d, local %d)", ra, (int)(int16_t)cpu->gpr[4], s_local_n);
+    if (ra != XP_SEL_FROM_1P && ra != XP_SEL_FROM_2P) return;
+    const int want = ra == XP_SEL_FROM_2P ? s_local_n : 2;
+    if (want > 2) { xp_session(want, 0); s_xp_local = 1; }
+    else if (s_xp_local) { xp_session(0, 0); }
+}
+
+/* The characters under the cursors are lit (light, pose, smile): each frame
+ * the select's step 0x800740A8 goes through the 12 characters, lit = player
+ * 1's or player 2's. game.toml "charsel-lit-*": lit = player 1's, or a bit of
+ * this halfword (game RAM it never uses), kept here at the step's start:
+ * player 1's and 2's (as the game had them) and players 3-4's. The light on
+ * them (0x8007E5A0: the model parts' colour 0x1000) takes the same halfword,
+ * "charsel-light-*", in place of its loop over players 1-2's cursors. */
+#define XP_SEL_STEP   0x800740A8u
+#define XP_LIT_MASK   0x800AA0C2u
+#define XP_P1_PLACE   0x800C2E70u   /* player 1's cursor place */
+#define XP_P2_PLACE   0x800C2EA4u   /* player 2's cursor place (player 1's + 52) */
+static void xp_sel_step_hook(struct CPUState* cpu, uint32_t address) {
+    (void)address;
+    if (cpu->pc != 0) return;
+    const int n = (int)(int8_t)psx_mod_read_byte(XP_SEL_COUNT);
+    uint16_t mask = 0;
+    {   /* player 1's: the light's loop ("charsel-light-*") takes them all from here */
+        const int c = (int)psx_mod_read_byte(XP_CURSOR_CHARS + (uint32_t)(int8_t)psx_mod_read_byte(XP_P1_PLACE));
+        if (c >= 0 && c < XP_NCHARS) mask |= (uint16_t)(1u << c);
+    }
+    if (n >= 2) {
+        const int c = (int)psx_mod_read_byte(XP_CURSOR_CHARS + (uint32_t)(int8_t)psx_mod_read_byte(XP_P2_PLACE));
+        if (c >= 0 && c < XP_NCHARS) mask |= (uint16_t)(1u << c);
+    }
+    if (n > 0 && s_xp_online && s_xp_flips - s_xp_charsel_seen < 4u)
+        for (int j = 0; j < xp_players(); ++j) {
+            const int c = (int)psx_mod_read_byte(XP_PICK + (uint32_t)j) - 1;
+            if (c >= 0 && c < XP_NCHARS) mask |= (uint16_t)(1u << c);
+        }
+    if (psx_mod_read_half(XP_LIT_MASK) != mask) psx_mod_write_half(XP_LIT_MASK, mask);
+}
+
 static void xp_charsel_hook(struct CPUState* cpu, uint32_t address) {
     (void)cpu; (void)address;
     /* the front end (level 18-19: the menus' house), not a race (it runs there too) */
     if (psx_mod_read_word(0x800AA00Cu) - 18u >= 2u) return;
     s_charsel_ui = s_ui_frame;   /* a session may start here */
     if (!s_xp_online) return;
-    s_xp_charsel_seen = s_xp_flips;
+    if (s_xp_flips - s_xp_charsel_seen >= 4u) return;   /* the menus' house, not the select */
     for (int i = 0; i < xp_players(); ++i) {
         const uint16_t b = psx_mod_read_half(XP_PADS + 2u * (uint32_t)i);
         const uint16_t prev = psx_mod_read_half(XP_PREV + 2u * (uint32_t)i);
         const uint16_t press = (uint16_t)(b & ~prev);
         if (b != prev) psx_mod_write_half(XP_PREV + 2u * (uint32_t)i, b);
         int pick = (int)psx_mod_read_byte(XP_PICK + (uint32_t)i) - 1;
-        if (press & BTN_TRIANGLE) pick = -1;
-        const int dir = (press & 0x0020u) ? 1 : (press & 0x0080u) ? -1 : 0;   /* Right / Left */
-        if (dir) {
-            int c = pick < 0 ? (dir > 0 ? -1 : XP_NCHARS) : pick;
-            for (int n = 0; n < XP_NCHARS; ++n) {
-                c = (c + dir + XP_NCHARS) % XP_NCHARS;
-                if (c != XP_CHAR_SKIP && !xp_char_taken(c, i)) { pick = c; break; }
+        int ready = psx_mod_read_byte(XP_READY + (uint32_t)i) != 0;
+        /* like players 1-2: the cursor goes over every unlocked character
+         * (none skipped, wherever the others are); Cross confirms it unless
+         * another player confirmed it, Triangle takes the confirmation back */
+        if (ready) {
+            if (press & BTN_TRIANGLE) ready = 0;
+        } else if (press & BTN_TRIANGLE) {
+            /* BACK: leaves the select, the way players 1-2's Triangle does */
+            s_xp_back = 1;   /* done in the confirm step (xp_sel_confirm_hook) */
+        } else {
+            int dir = (press & 0x0020u) ? 1 : (press & 0x0080u) ? -1 : 0;   /* Right / Left */
+            const int stale = pick < 0 || !xp_char_unlocked(pick);
+            if (dir || stale) {
+                int at = pick >= 0 ? xp_char_place(pick) : -1;
+                if (at < 0) at = dir < 0 ? XP_NCHARS : -1;
+                if (!dir) dir = 1;
+                for (int n = 0; n < XP_NCHARS; ++n) {
+                    at = (at + dir + XP_NCHARS) % XP_NCHARS;
+                    const int c = (int)psx_mod_read_byte(XP_CURSOR_CHARS + (uint32_t)at);
+                    if (xp_char_unlocked(c)) { pick = c; break; }
+                }
             }
+            if ((press & BTN_CROSS) && pick >= 0 && !xp_char_confirmed(pick, i + 2)) ready = 1;
         }
+        if (cpu->gpr[4] == 0u) {   /* once a frame (the hook runs per player) */
+            const int moved = pick + 1 != (int)psx_mod_read_byte(XP_PICK + (uint32_t)i) ||
+                              ready != (int)psx_mod_read_byte(XP_READY + (uint32_t)i);   /* a move or a (un)confirm */
+            int a = (int)psx_mod_read_half(XP_ANIM + 2u * (uint32_t)i);
+            a = moved ? 0 : a + (int)psx_mod_read_word(XP_SWELL_STEP);
+            /* not shown yet (its prompt is copied from players 1-2's at rest,
+             * the select's first time): it swells once it shows */
+            if (s_xp_tmpl_n[0] == 0 && s_xp_tmpl_n[1] == 0) a = 0;
+            if (a > XP_SWELL_END) a = XP_SWELL_END;
+            if (a < 0) a = 0;
+            if ((uint16_t)a != psx_mod_read_half(XP_ANIM + 2u * (uint32_t)i))
+                psx_mod_write_half(XP_ANIM + 2u * (uint32_t)i, (uint16_t)a);
+        }
+        if ((uint8_t)ready != psx_mod_read_byte(XP_READY + (uint32_t)i))
+            psx_mod_write_byte(XP_READY + (uint32_t)i, (uint8_t)ready);
         if ((uint8_t)(pick + 1) != psx_mod_read_byte(XP_PICK + (uint32_t)i))
             psx_mod_write_byte(XP_PICK + (uint32_t)i, (uint8_t)(pick + 1));
     }
 }
 
 /* Each kart's character is its init's argument (0x800667E8(kart, character,
- * index, flags); the race's setup 0x8008329C draws the game's own karts' at
- * random right there, and the init loads the model): karts 3-4 get their
+ * grid position, flags); the race's setup 0x8008329C draws the game's own
+ * karts' at random right there, and the init loads the model): karts 3-4
+ * (the kart slots players 3-4 drive, 0x800C1478 + 812 * 2..3) get their
  * players' picks; a kart of the game's own that drew a picked character
- * gets a free one instead. */
+ * gets a free one instead. The third argument is the kart's place on the
+ * grid, not its slot: some races shuffle the grid (player 1 starting
+ * fourth...), and the picks went to the karts starting third and fourth. */
+static uint8_t s_init_char[8];        /* the characters this race's setup gave each slot */
+static uint32_t s_init_flip[8];
 static void xp_kart_init_hook(struct CPUState* cpu, uint32_t address) {
     (void)address;
-    if (!s_xp_online || cpu->pc != 0) return;
-    const uint32_t kart = cpu->gpr[4], k = cpu->gpr[6] & 0xFFFFu;
-    if (k < 2u || k > 3u || kart != XP_KARTS + k * XP_KART_STRIDE) return;
+    if (cpu->pc != 0) return;
+    const uint32_t kart = cpu->gpr[4];
+    if (kart < XP_KARTS || (kart - XP_KARTS) % XP_KART_STRIDE || (kart - XP_KARTS) / XP_KART_STRIDE >= 8u) return;
+    const uint32_t slot = (kart - XP_KARTS) / XP_KART_STRIDE;
     const int was = (int)(int8_t)cpu->gpr[5];
     int c = was;
-    const int i = (int)k - 2;
-    if (i < xp_players()) {   /* a player's kart: the pick, if still free */
-        const int pick = (int)psx_mod_read_byte(XP_PICK + (uint32_t)i) - 1;
-        if (pick >= 0 && pick < XP_NCHARS && !xp_char_taken(pick, i)) c = pick;
-    } else {                  /* the game's own: not a character a player picked */
-        int clash = 0;
-        for (int j = 0; j < xp_players(); ++j)
-            if ((int)psx_mod_read_byte(XP_PICK + (uint32_t)j) - 1 == c) clash = 1;
-        if (clash)
-            for (int n = 0; n < XP_NCHARS; ++n) {
-                int used = n == XP_CHAR_SKIP || xp_char_taken(n, -1);
-                for (uint32_t q = 0; q < k && !used; ++q)   /* the karts before it */
-                    used = (int)(int8_t)psx_mod_read_byte(XP_KARTS + q * XP_KART_STRIDE + 0x91u) == n;
-                if (!used) { c = n; break; }
-            }
+    if (s_xp_online && slot >= 2u && slot <= 3u) {
+        const int i = (int)slot - 2;
+        if (i < xp_players()) {   /* a player's kart: the pick, if still free */
+            const int pick = (int)psx_mod_read_byte(XP_PICK + (uint32_t)i) - 1;
+            if (pick >= 0 && pick < XP_NCHARS && !xp_char_taken(pick, i)) c = pick;
+        } else {                  /* the game's own: not a character a player picked */
+            int clash = 0;
+            for (int j = 0; j < xp_players(); ++j)
+                if ((int)psx_mod_read_byte(XP_PICK + (uint32_t)j) - 1 == c) clash = 1;
+            if (clash)
+                for (int n = 0; n < XP_NCHARS; ++n) {
+                    int used = n == XP_CHAR_SKIP || xp_char_taken(n, -1);
+                    for (uint32_t q = 0; q < 8u && !used; ++q)   /* the karts set up so far */
+                        used = q != slot && s_xp_flips - s_init_flip[q] < 4u && s_init_char[q] == (uint8_t)n;
+                    if (!used) { c = n; break; }
+                }
+        }
+        if (!psx_modrb_resimulating())
+            say("players 3-4: kart %u (grid %d) gets character %d (the game drew %d)", slot + 1u,
+                (int)(int16_t)cpu->gpr[6], c, was);
+        cpu->gpr[5] = (uint32_t)c;
     }
-    if (!psx_modrb_resimulating()) say("players 3-4: kart %u gets character %d (the game drew %d)", k + 1u, c, was);
-    cpu->gpr[5] = (uint32_t)c;
+    s_init_char[slot] = (uint8_t)c;
+    s_init_flip[slot] = s_xp_flips;
 }
 
 /* the drawer's arguments of a menu text (font, colour...), for our lines */
@@ -2799,8 +4015,61 @@ static int xp_charsel_pass(struct CPUState* cpu, void* user) {
         const int pick = (int)psx_mod_read_byte(XP_PICK + (uint32_t)i) - 1;
         if (pick >= 0) xp_char_name(pick, name, sizeof name);
         else snprintf(name, sizeof name, "%s", random_[ui_lang()]);
-        snprintf(line, sizeof line, "%s %d   %s", label[ui_lang()], 3 + i, name);   /* (the font has no < >) */
-        xp_text(cpu, line, 256, 196 + 16 * i);
+        const int ready = psx_mod_read_byte(XP_READY + (uint32_t)i) != 0;
+        int ts = ready;
+        if (s_xp_tmpl_n[ts] == 0) ts = !ts;
+        /* confirmed, before players 1-2 showed that prompt: the choosing one
+         * made into it (CANCEL over it, the game's table 0x8009D5D0 per
+         * language, and no name) */
+        XpPart made[8];
+        const XpPart* tp = s_xp_tmpl[ts];
+        int tn = s_xp_tmpl_n[ts];
+        if (ready && ts == 0) {
+            int m = 0;
+            for (int k = 0; k < tn; ++k) {
+                if (tp[k].ra == RA_LBL_BOTTOM) continue;
+                made[m] = tp[k];
+                if (made[m].ra == RA_LBL_TOP) made[m].a0 = psx_mod_read_word(XP_CANCEL_TEXT + 4u * (uint32_t)ui_lang());
+                ++m;
+            }
+            tp = made; tn = m;
+        }
+        if (tn > 0 && tp[0].ra == RA_NUMBER) {
+            /* players 1-2's prompt, at a free place of the window: player 3
+             * top right (player 1 is top left), player 4 bottom left of the
+             * middle (player 2 is bottom right) */
+            /* over the picked character's spot on the sill (else a free place) */
+            static const int16_t at0[2][2] = { { 321, 70 }, { 230, 76 } };
+            int at[2][2] = { { at0[0][0], at0[0][1] }, { at0[1][0], at0[1][1] } };
+            (void)xp_char_screen(pick, i, &at[i][0], &at[i][1]);
+            char num[4];
+            snprintf(num, sizeof num, "%d", 3 + i);
+            const int base = s_xp_tmpl_base[ts];
+            int swell = XP_SWELL_END - (int)psx_mod_read_half(XP_ANIM + 2u * (uint32_t)i);
+            if (swell < 0) swell = 0;
+            const int s1 = base + base * swell / 100;
+            for (int k = 0; k < tn; ++k) {
+                XpPart q = tp[k];
+                const XpPart* p = &q;
+                if (base > 0 && s1 != base) {   /* swollen: offsets and size scaled */
+                    q.dx = (int16_t)(q.dx * s1 / base);
+                    q.dy = (int16_t)(q.dy * s1 / base);
+                    if ((int32_t)q.st[3] == base / 2) {
+                        q.st[3] = (uint32_t)(s1 / 2);
+                        q.st[2] = (uint32_t)((int32_t)q.st[2] * s1 / base);
+                    }
+                }
+                const uint32_t str = p->ra == RA_NUMBER ? guest_text(num)
+                                   : p->ra == RA_LBL_BOTTOM ? guest_text(name) : p->a0;
+                const uint32_t sp = cpu->gpr[29];
+                for (int w = 0; w < 4; w++) psx_mod_write_word(sp + 16u + 4u * (uint32_t)w, p->st[w]);
+                cpu->gpr[7] = p->a3;
+                { extern uint32_t g_tsr_ui_ra_override; g_tsr_ui_ra_override = p->ra; }   /* placed like the game's */
+                xp_call(cpu, TEXT_FN, str, (uint32_t)(at[i][0] + p->dx), (uint32_t)(at[i][1] + p->dy));
+            }
+            continue;
+        }
+        (void)line; (void)label;   /* no prompt seen yet (it shows after the select's first frames) */
     }
     s_xp_drawing = 1;
     psx_mod_write_word(0x1F801814u, 0x04000002u);           /* GP1(04): DMA CPU -> GP0 */
@@ -3040,6 +4309,36 @@ static void xp_flip_hook(struct CPUState* cpu, uint32_t address) {
     (void)address;
     if (cpu->gpr[31] != XP_FLIP_RA) return;
     s_xp_flips++;
+    if (s_quad && !psx_modrb_resimulating()) {   /* local 3-4 players: their quarters */
+        const uint32_t star = xp_star_find();
+        xp_project_restore();
+        xp_ranks_restore();
+        /* the race's results over the cloud sky (and the star wipe that
+         * opens them): the game's own screen, no quarters nor HUD over it */
+        extern int tsr_results_screen(void);
+        const int res = tsr_results_screen();
+        static uint32_t s_star_flip;
+        if (star) s_star_flip = s_xp_flips;
+        /* the wipe opening on a race: its last frame has the sky without the
+         * star; the quarters still drawn (the results come after a race only) */
+        /* closing: a race's end (0x800A97E8) or restarting / leaving from the
+         * pause (0x800A9C60 kept through the wipe) */
+        const int opening = !star && s_xp_flips - s_star_flip < 4u && !psx_mod_read_byte(0x800A97E8u) &&
+                            !psx_mod_read_half(0x800A9C60u);
+        if (res && !star && !opening) return;
+        /* the star wipe (and the results' sky it opens on): what the game
+         * drew from the first of them on, again over the quarters */
+        const uint32_t over = star || res ? xp_overlay_find(star) : 0u;
+        for (int p = 2; p < 2 + xp_players() && p < (int)psx_mod_read_byte(XP_KART_COUNT); ++p)
+            if (!psx_mod_sandbox_call(cpu, xp_quad_pass, (void*)(uintptr_t)p) && s_xp_refused++ < 4u) {
+                fprintf(stdout, "TSR ONLINE: quarter of player %d not drawn (sandbox refused)\n", p + 1);
+                fflush(stdout);
+            }
+        /* during a wipe too (the countdown under the star): the star drawn again over it */
+        if (!res || star || opening) (void)psx_mod_sandbox_call(cpu, xp_quad_hud_pass, NULL);
+        if (over) (void)psx_mod_sandbox_call(cpu, xp_star_pass, (void*)(uintptr_t)over);
+        return;
+    }
     const int k = xp_view_kart();
     if (k < 0) {
         s_xp_cam_ok = 0;
@@ -3094,7 +4393,23 @@ static void online_setup(void) {
     (void)psx_mod_register_function_entry_plugin("toystoryracer.online", FRAME_START_FN, online_frame_hook);
     (void)psx_mod_register_function_entry_plugin("toystoryracer.online", XP_AI_FN, xp_ai_hook);
     (void)psx_mod_register_function_entry_plugin("toystoryracer.online", XP_FLIP_NEXT_FN, xp_flip_hook);
+    (void)psx_mod_register_function_entry_plugin("toystoryracer.online", XP_DRAW_SEQ, xp_draw_seq_hook);
+    (void)psx_mod_register_function_entry_plugin("toystoryracer.online", XP_RENDER_FN, xp_render_hook);
+    (void)psx_mod_register_function_entry_plugin("toystoryracer.online", XP_SET_OFFSET, xp_set_offset_hook);
+    (void)psx_mod_register_function_entry_plugin("toystoryracer.online", XP_PROJECT_FN, xp_project_hook);
+    (void)psx_mod_register_function_entry_plugin("toystoryracer.online", XP_SCENE_CLIP, xp_scene_clip_hook);
+    (void)psx_mod_register_function_entry_plugin("toystoryracer.online", XP_FULL_ENV_FN, xp_full_env_hook);
     (void)psx_mod_register_function_entry_plugin("toystoryracer.online", XP_CHARSEL, xp_charsel_hook);
+    (void)psx_mod_register_function_entry_plugin("toystoryracer.online", XP_SCENE_DRAW, xp_scene_draw_hook);
+    (void)psx_mod_register_function_entry_plugin("toystoryracer.online", XP_CACHE_ALLOC, xp_cache_alloc_hook);
+    (void)psx_mod_register_function_entry_plugin("toystoryracer.online", XP_CAN_PICK, xp_can_pick_hook);
+    (void)psx_mod_register_function_entry_plugin("toystoryracer.online", XP_SEL_INIT, xp_sel_init_hook);
+    (void)psx_mod_register_function_entry_plugin("toystoryracer.online", XP_SEL_CONFIRM, xp_sel_confirm_hook);
+    (void)psx_mod_register_function_entry_plugin("toystoryracer.online", XP_SEL_STEP, xp_sel_step_hook);
+    (void)psx_mod_register_function_entry_plugin("toystoryracer.online", XP_SEL_CAMERA, xp_sel_camera_hook);
+    /* players 3-4 are this plugin's (the launcher sets up their controllers,
+     * game.toml players = 4): the game itself keeps two ports, no multitap */
+    psx_mod_set_offline_port_ceiling(2);
     (void)psx_mod_register_function_entry_plugin("toystoryracer.online", XP_KART_INIT, xp_kart_init_hook);
     (void)psx_mod_register_function_entry_plugin("toystoryracer.online", XP_SOUND_FN, xp_sound_hook);
     (void)psx_mod_register_function_entry_plugin("toystoryracer.online", XP_ONCE_FN, xp_voice_play_hook);

@@ -353,7 +353,7 @@ index 93c8de19..bc9de540 100644
  /* Allocations are fixed during activation. Snapshot allocated bytes, never
   * host pointers; immutable host assets are reconstructed separately. */
 diff --git a/runtime/include/mod_plugins.h b/runtime/include/mod_plugins.h
-index 471041bd..10ff4b39 100644
+index 471041bd..4311e844 100644
 --- a/runtime/include/mod_plugins.h
 +++ b/runtime/include/mod_plugins.h
 @@ -1,5 +1,6 @@
@@ -377,7 +377,7 @@ index 471041bd..10ff4b39 100644
  /* Active function-entry hook count (0 = none). Hot callers test it before the
   * call, so a run without an active hook pays one load per interpreted entry. */
  extern uint32_t g_psx_mod_function_entry_hooks;
-@@ -39,6 +47,77 @@ int psx_mod_game_started(void);
+@@ -39,6 +47,84 @@ int psx_mod_game_started(void);
   * otherwise capacity must hold the entire file. Active sector mods apply. */
  int psx_mod_read_disc_file(const char* path, void* buffer, uint32_t capacity,
                             uint32_t* size);
@@ -430,6 +430,13 @@ index 471041bd..10ff4b39 100644
 +} PSXModPad;
 +typedef void (*PSXModPadHook)(PSXModPad pads[2]);
 +void psx_mod_set_pad_hook(PSXModPadHook hook);
++/* Players past port 2 handled by a plugin instead of a multitap: the
++ * launcher configures as many players as game.toml declares, while offline
++ * the game keeps at most `ports` controller ports (no multitap is armed).
++ * Call from the plugin's constructor. psx_mod_read_player_pad reads player
++ * `player`'s (0-based) configured device this frame; 0 if none. */
++void psx_mod_set_offline_port_ceiling(int ports);
++int psx_mod_read_player_pad(int player, PSXModPad* out);
 +/* Save states for plugins (emulation thread). psx_mod_state_save asks for a
 + * save into slot at the next safe point; psx_mod_state_pending says while it
 + * (or a load) is outstanding; psx_mod_state_read hands the slot's bytes
@@ -455,7 +462,7 @@ index 471041bd..10ff4b39 100644
  /* Experimental retained-texture service (currently OpenGL only). IDs are
   * nonzero, stable game-owned identities, NOT GL names. Banks are immutable
   * 16-bit PS1 texels/indices with a caller-selected row pitch (width).
-@@ -54,6 +133,45 @@ void psx_mod_set_texture_bank_resolver(PSXModTextureBankResolver resolver);
+@@ -54,6 +140,45 @@ void psx_mod_set_texture_bank_resolver(PSXModTextureBankResolver resolver);
   * blending and destination-mask checks retain per-primitive isolation. Call
   * from activation or an emulation-thread render boundary. */
  void psx_mod_set_texture_bank_batching(int enabled);
@@ -501,7 +508,7 @@ index 471041bd..10ff4b39 100644
  /* A dedicated GPU-DMA packet arena. Only GT3 commands sourced from this
   * allocation interpret C1/C2's otherwise-unused high bytes as a bank ID:
   * id = (C1 >> 24) | ((C2 >> 24) << 8). ID zero uses ordinary VRAM. The rest
-@@ -105,6 +223,28 @@ int32_t psx_mod_widescreen_x_margin(void);
+@@ -105,6 +230,28 @@ int32_t psx_mod_widescreen_x_margin(void);
   * compositor translates it by the live reveal, excluding culling guards.
   * Guest coordinates, world sprites, and native 4:3 remain unchanged. */
  void psx_mod_tag_hud_primitive(uint32_t primitive, int edge);
@@ -530,7 +537,7 @@ index 471041bd..10ff4b39 100644
  /* Exclude a known world packet from screen-space backdrop stretching, even
   * if it sorts before the first shaded polygon. Zero clears a recycled tag. */
  void psx_mod_tag_world_primitive(uint32_t primitive, int is_world);
-@@ -339,7 +479,30 @@ enum {
+@@ -339,7 +486,30 @@ enum {
      PSX_MOD_RENDER_PASS_BUSY = 6
  };
  uint32_t psx_mod_render_pass_status(void);
@@ -1390,7 +1397,7 @@ index e102b03a..a30add2e 100644
          } else {
              state->hit_limit = 1;
 diff --git a/runtime/src/gpu.c b/runtime/src/gpu.c
-index b2857352..82463d97 100644
+index b2857352..7861c76b 100644
 --- a/runtime/src/gpu.c
 +++ b/runtime/src/gpu.c
 @@ -1,3 +1,4 @@
@@ -1463,7 +1470,51 @@ index b2857352..82463d97 100644
  int psx_ws_cull_vxrange(uint32_t x, uint32_t imm) {
      int32_t margin = psx_ws_x_margin();
      uint32_t bound = (uint32_t)(int32_t)(int16_t)(uint16_t)imm;
-@@ -2856,12 +2908,109 @@ static void ws_clear_tagged_rect_reveal(int y, int h) {
+@@ -2747,6 +2799,19 @@ static int ws_is_fb_base(uint32_t bx) {
+     return 0;
+ }
+ 
++/* The frame buffer a draw area's left edge belongs to: a known buffer's own
++ * base, or the middle of one (the right view of a side-by-side split screen,
++ * whose drawing area starts halfway across the buffer). -1: none. */
++static int ws_fb_base_of(uint32_t x) {
++    if (ws_is_fb_base(x)) return (int)x;
++    GpuDisplayInfo di;
++    gpu_get_display_info(&di);
++    if (di.disabled || di.depth24 || di.width < 256 || (di.width & 1u)) return -1;
++    const uint32_t half = di.width / 2u;
++    if (x >= half && ws_is_fb_base(x - half)) return (int)(x - half);
++    return -1;
++}
++
+ static void split_trace_reset(GpuVerticalSplitTrace *trace) {
+     memset(trace, 0, sizeof(*trace));
+ }
+@@ -2820,9 +2885,9 @@ static void ws_nw_sync_target(void) {
+         gr_wide_set_target(display_base);
+         return;
+     }
+-    uint32_t base = draw_area_left;
+-    if (ws_is_fb_base(base)) gr_wide_set_target((int)base);
+-    else                     gr_wide_disable_target();
++    const int base = ws_fb_base_of(draw_area_left);
++    if (base >= 0) gr_wide_set_target(base);
++    else           gr_wide_disable_target();
+ }
+ 
+ static void ws_clear_all_reveal_margins(void) {
+@@ -2842,8 +2907,8 @@ static void ws_clear_tagged_rect_reveal(int y, int h) {
+     if (!ws_local_viewport_draw_target(&base)) {
+         if (ws_local_viewport_cfg) return;
+         if (!ws_display_viewport_draw_target(&base)) {
+-            if (!ws_is_fb_base(draw_area_left)) return;
+-            base = (int)draw_area_left;
++            base = ws_fb_base_of(draw_area_left);
++            if (base < 0) return;
+         }
+     }
+     int bottom = y + h;
+@@ -2856,12 +2921,109 @@ static void ws_clear_tagged_rect_reveal(int y, int h) {
   * a guessed finite-map side here: MMX6's authored layers enter the reveal at
   * different times, so the side guess produced a moving black trim over valid
   * stage art. A stale reveal tile is safer than deleting submitted content. */
@@ -1574,7 +1625,7 @@ index b2857352..82463d97 100644
      if (word_count == 0) {
          gp0_ot_rank = gp0_ot_rank == 0xFFFFu ? 0u
                                               : (uint16_t)(gp0_ot_rank + 1u);
-@@ -2870,6 +3019,7 @@ void gpu_set_gp0_linked_list_node(uint32_t addr, uint32_t word_count) {
+@@ -2870,6 +3032,7 @@ void gpu_set_gp0_linked_list_node(uint32_t addr, uint32_t word_count) {
  
  void gpu_ws_end_linked_list(void) {
      gp0_ot_rank = 0xFFFFu;
@@ -1582,7 +1633,7 @@ index b2857352..82463d97 100644
  }
  
  void gpu_ws_restore_linked_list_rank(uint32_t rank) {
-@@ -2879,6 +3029,11 @@ void gpu_ws_restore_linked_list_rank(uint32_t rank) {
+@@ -2879,6 +3042,11 @@ void gpu_ws_restore_linked_list_rank(uint32_t rank) {
  
  /* Horizontal display range (GP1(06h)) */
  static uint32_t h_display_x1;
@@ -1594,7 +1645,7 @@ index b2857352..82463d97 100644
  static uint32_t h_display_x2;
  
  /* Vertical display range (GP1(07h)) */
-@@ -3512,7 +3667,29 @@ int gpu_display_is_depth24(void) {
+@@ -3512,7 +3680,29 @@ int gpu_display_is_depth24(void) {
      return (int)(display_depth & 1u);
  }
  
@@ -1624,7 +1675,7 @@ index b2857352..82463d97 100644
      out->display_x = display_area_x;
      out->display_y = display_area_y;
      out->depth24   = (int)(display_depth & 1u);
-@@ -3547,6 +3724,13 @@ void gpu_get_display_info(GpuDisplayInfo* out) {
+@@ -3547,6 +3737,13 @@ void gpu_get_display_info(GpuDisplayInfo* out) {
      PsxDisplayVerticalLayout vertical = psx_display_vertical_layout(
          video_mode != 0, v_display_y1, v_display_y2);
      uint32_t h = psx_display_source_height(vertical, 240u);
@@ -1638,7 +1689,16 @@ index b2857352..82463d97 100644
      uint32_t screen_h = vertical.range_set ? vertical.canvas_height : h;
      uint32_t screen_origin_y = vertical.valid ? vertical.canvas_origin_y : 0u;
      uint32_t screen_source_skip_y = vertical.valid ? vertical.source_skip_y : 0u;
-@@ -4251,6 +4435,8 @@ static void gp0_exec_textured_quad(void) {
+@@ -3782,7 +3979,7 @@ static inline int32_t draw_area_wide_x_margin(void) {
+     if (!ws_native_wide_active()) return 0;
+     if (ws_local_viewport_draw_target(&local_base)) return (int32_t)ws_nw_offset();
+     if (ws_display_viewport_draw_target(NULL)) return (int32_t)ws_nw_offset();
+-    if (!ws_is_fb_base(draw_area_left)) return 0;
++    if (ws_fb_base_of(draw_area_left) < 0) return 0;
+     return (int32_t)ws_nw_offset();
+ }
+ 
+@@ -4251,6 +4448,8 @@ static void gp0_exec_textured_quad(void) {
      }
  }
  
@@ -1647,7 +1707,7 @@ index b2857352..82463d97 100644
  /* Execute shaded textured triangle (GP0 0x34-0x37) */
  static void gp0_exec_shaded_textured_tri(void) {
      int semi_trans = (gp0_cmd_buf[0] >> 25) & 1;
-@@ -4283,17 +4469,28 @@ static void gp0_exec_shaded_textured_tri(void) {
+@@ -4283,17 +4482,28 @@ static void gp0_exec_shaded_textured_tri(void) {
      }
      if (draw_area_out_bbox(vx, vy, 3)) return;
  
@@ -1682,7 +1742,7 @@ index b2857352..82463d97 100644
              gr_set_precise_triangle(1,
                  (int32_t)((xy[0] + draw_offset_x) * 65536.0f),
                  (int32_t)((xy[1] + draw_offset_y) * 65536.0f),
-@@ -4302,12 +4499,29 @@ static void gp0_exec_shaded_textured_tri(void) {
+@@ -4302,12 +4512,29 @@ static void gp0_exec_shaded_textured_tri(void) {
                  (int32_t)((xy[4] + draw_offset_x) * 65536.0f),
                  (int32_t)((xy[5] + draw_offset_y) * 65536.0f));
              gr_set_perspective_triangle(1, q[0], q[1], q[2]);
@@ -1712,7 +1772,7 @@ index b2857352..82463d97 100644
      if (host_bank) (void)gl_renderer_select_texture_bank(0);
  }
  
-@@ -4708,9 +4922,11 @@ static void gp0_exec_draw_area_tl(void) {
+@@ -4708,9 +4935,11 @@ static void gp0_exec_draw_area_tl(void) {
      uint32_t param = gp0_cmd_buf[0] & 0x00FFFFFFu;
      draw_area_left = param & 0x3FF;
      draw_area_top  = (param >> 10) & 0x3FF;
@@ -1726,7 +1786,7 @@ index b2857352..82463d97 100644
      ws_nw_sync_target();  /* back buffer (draw_area_left) → wide mirror surface */
  }
  
-@@ -4721,9 +4937,11 @@ static void gp0_exec_draw_area_br(void) {
+@@ -4721,9 +4950,11 @@ static void gp0_exec_draw_area_br(void) {
      uint32_t param = gp0_cmd_buf[0] & 0x00FFFFFFu;
      draw_area_right  = param & 0x3FF;
      draw_area_bottom = (param >> 10) & 0x3FF;
@@ -1740,7 +1800,7 @@ index b2857352..82463d97 100644
      ws_nw_sync_target();  /* back buffer (draw_area_left) → wide mirror surface */
  }
  
-@@ -4737,6 +4955,8 @@ static void gp0_exec_draw_offset(void) {
+@@ -4737,6 +4968,8 @@ static void gp0_exec_draw_offset(void) {
      if (draw_offset_y < g_doff_min_this) g_doff_min_this = draw_offset_y;
      if (draw_offset_y > g_doff_max_this) g_doff_max_this = draw_offset_y;
      g_doff_cnt_this++;
@@ -1749,7 +1809,7 @@ index b2857352..82463d97 100644
      /* Native-wide mirrors framebuffer draws into a separate wide surface (canonical
       * VRAM stays faithful); the renderer needs the live draw offset to translate
       * into surface-local coords, so keep gr_set_draw_offset current. */
-@@ -5125,7 +5345,7 @@ void gpu_ws_prepass_linked_list(uint32_t start_addr) {
+@@ -5125,7 +5358,7 @@ void gpu_ws_prepass_linked_list(uint32_t start_addr) {
              ws_ui_prepass_node_count = 0;
              return;
          }
@@ -1758,7 +1818,7 @@ index b2857352..82463d97 100644
          uint32_t num_words = (header >> 24) & 0xFFu;
          if (ws_ui_prepass_node_count >= WS_UI_PREPASS_NODE_MAX) {
              ws_ui_reject.cap++;
-@@ -5136,7 +5356,7 @@ void gpu_ws_prepass_linked_list(uint32_t start_addr) {
+@@ -5136,7 +5369,7 @@ void gpu_ws_prepass_linked_list(uint32_t start_addr) {
          uint32_t payload[255];
          uint32_t first_addr = psx_mod_gpu_dma_resolve_address(addr + 4u);
          for (uint32_t i = 0; i < num_words; i++) {
@@ -1767,7 +1827,7 @@ index b2857352..82463d97 100644
                  first_addr + i * 4u));
          }
          WsUiPrepassNode *node =
-@@ -5152,7 +5372,7 @@ void gpu_ws_prepass_linked_list(uint32_t start_addr) {
+@@ -5152,7 +5385,7 @@ void gpu_ws_prepass_linked_list(uint32_t start_addr) {
                  psx_mod_gpu_dma_resolve_address(addr + 4u);
              uint32_t offset = 0;
              while (offset < num_words) {
@@ -1776,7 +1836,7 @@ index b2857352..82463d97 100644
                      psx_mod_gpu_dma_resolve_address(
                          word_addr + offset * 4u));
                  uint8_t op = (uint8_t)(first >> 24);
-@@ -5164,7 +5384,7 @@ void gpu_ws_prepass_linked_list(uint32_t start_addr) {
+@@ -5164,7 +5397,7 @@ void gpu_ws_prepass_linked_list(uint32_t start_addr) {
                  if (op >= 0xA0u && op <= 0xBFu) break;
                  uint32_t words[12] = {0};
                  for (int i = 0; i < count && i < 12; i++) {
@@ -1785,7 +1845,7 @@ index b2857352..82463d97 100644
                          psx_mod_gpu_dma_resolve_address(
                              word_addr + (offset + (uint32_t)i) * 4u));
                  }
-@@ -5529,21 +5749,80 @@ void gpu_ws_census_set(int on) { ws_census_on = on ? 1 : 0; }
+@@ -5529,21 +5762,80 @@ void gpu_ws_census_set(int on) { ws_census_on = on ? 1 : 0; }
  uint64_t gpu_ws_census_seq(void) { return ws_census_seq; }
  
  /* Execute a fully-collected GP0 command */
@@ -1868,7 +1928,7 @@ index b2857352..82463d97 100644
      /* Categorize for diagnostics */
      if (opcode <= 0x01) gp0_nop_count++;
      else if (opcode == 0x02) gp0_fill_count++;
-@@ -5553,6 +5832,12 @@ static void gp0_execute_command(void) {
+@@ -5553,6 +5845,12 @@ static void gp0_execute_command(void) {
  
      switch (opcode) {
          case 0x00:
@@ -1881,7 +1941,7 @@ index b2857352..82463d97 100644
          case 0x01:
              gp0_exec_nop();
              break;
-@@ -5900,11 +6185,13 @@ static void gpu_write_gp0_body(uint32_t val) {
+@@ -5900,11 +6198,13 @@ static void gpu_write_gp0_body(uint32_t val) {
      int word_count = gp0_command_word_count(opcode);
  
      if (word_count == 0) {
@@ -1900,7 +1960,7 @@ index b2857352..82463d97 100644
      }
  
      if (word_count < 0) {
-@@ -5923,8 +6210,10 @@ static void gpu_write_gp0_body(uint32_t val) {
+@@ -5923,8 +6223,10 @@ static void gpu_write_gp0_body(uint32_t val) {
          /* Record polyline header (variable-length body not captured;
           * just enough so per-frame stream shows the polyline existed). */
          gp0_opcode_count[opcode]++;
@@ -1912,7 +1972,7 @@ index b2857352..82463d97 100644
      }
  
 diff --git a/runtime/src/gpu_gl_renderer.c b/runtime/src/gpu_gl_renderer.c
-index 44ac6bbb..5c6c12ca 100644
+index 44ac6bbb..ac465a65 100644
 --- a/runtime/src/gpu_gl_renderer.c
 +++ b/runtime/src/gpu_gl_renderer.c
 @@ -533,7 +533,7 @@ static GLuint s_tex_prog = 0, s_tex_vao = 0, s_tex_vbo = 0;
@@ -2072,7 +2132,46 @@ index 44ac6bbb..5c6c12ca 100644
  
  /* The first tile that holds all of [x0, x1), or NULL. */
  static const HiwTile *hiw_tile_holding(int x0, int x1) {
-@@ -2454,6 +2526,28 @@ static int   s_tb_semi = -2;
+@@ -2308,6 +2380,27 @@ static void mark_prim_dirty(const int *xs, const int *ys, int n, int textured) {
+  * boundary (MMX6: draw area alternates y=0/y=240, both bands in ONE wide
+  * surface) bleed into the OTHER band's rows — presented one frame later as
+  * top/bottom edge flicker (16:9 GL only). */
++/* The wide surface's columns a draw may cover: all of them, except for a
++ * side-by-side split (the draw area is the left or the right half of the
++ * display: split screens with two views in a row). That half's revealed
++ * margin is its own; its inner edge stays on the display's centre, or each
++ * view would spill over the other one's. */
++static void wide_split_x_area(int area_x1, int area_x2, int base, int *sx, int *sw) {
++    *sx = 0; *sw = g_wide_w;
++    const int native_w = g_wide_w - 2 * g_wide_off;
++    const int ax1 = area_x1 - base, ax2 = area_x2 - base;
++    const int mid = native_w / 2, tol = 2;
++    if (g_wide_off <= 0 || native_w <= 0) return;
++    if (ax1 <= tol && ax2 >= mid - 1 - tol && ax2 <= mid - 1 + tol)
++        *sw = g_wide_off + ax2 + 1;                                  /* left half */
++    else if (ax1 >= mid - tol && ax1 <= mid + tol && ax2 >= native_w - 1 - tol) {
++        *sx = g_wide_off + ax1; *sw = g_wide_w - *sx;                /* right half */
++    }
++}
++static void wide_split_x(int *sx, int *sw) {
++    wide_split_x_area(s_area_x1, s_area_x2, g_wide_cur_base, sx, sw);
++}
++
+ static void wide_target_begin(int dx, GLint uXoff, GLint uXhalf) {
+     if (s_ws_ablate != 3)   /* ablate 3: no FBO rebind (draws land in hr — perf probe) */
+         p_glBindFramebuffer(PSXGL_FRAMEBUFFER, g_wide_cur);
+@@ -2327,7 +2420,9 @@ static void wide_target_begin(int dx, GLint uXoff, GLint uXhalf) {
+         if (sy < 0) { sh += sy; sy = 0; }
+         if (sy + sh > VRAM_H) sh = VRAM_H - sy;
+         if (sh < 0) sh = 0;
+-        glScissor(0, sy * s_out_scale, g_wide_w * s_out_scale, sh * s_out_scale);
++        int sx = 0, sw = g_wide_w;
++        wide_split_x(&sx, &sw);
++        glScissor(sx * s_out_scale, sy * s_out_scale, sw * s_out_scale, sh * s_out_scale);
+     }
+     p_glUniform1f(uXoff, (float)dx);
+     p_glUniform1f(uXhalf, (float)g_wide_w / 2.0f);
+@@ -2454,6 +2549,28 @@ static int   s_tb_semi = -2;
  static int   s_tb_mask = 0, s_tb_filter = 0;
  static GLuint s_tb_bank_tex;
  static int   s_tb_twin[4] = {0, 0, 0, 0};
@@ -2101,7 +2200,7 @@ index 44ac6bbb..5c6c12ca 100644
  static uint64_t s_batch_total = 0, s_batch_reason[7];
  
  void gl_renderer_batch_diag(uint64_t out[8]) {
-@@ -2595,6 +2689,8 @@ typedef struct {
+@@ -2595,6 +2712,8 @@ typedef struct {
      GLuint  wfbo;            /* native-wide mirror target, 0: none */
      int     wdx;             /* its x shift (wide_dx()) */
      float   wscale, wcenter; /* its backdrop stretch (wide_bd_scale) */
@@ -2110,7 +2209,7 @@ index 44ac6bbb..5c6c12ca 100644
  } HiCmd;
  static HiCmd  *s_hq = NULL;
  static int     s_hq_n = 0, s_hq_cap = 0;
-@@ -2682,8 +2778,11 @@ static int hiw_enqueue_geo(const float *verts, int nverts, int semi, int mask,
+@@ -2682,8 +2801,11 @@ static int hiw_enqueue_geo(const float *verts, int nverts, int semi, int mask,
   * the state wide_target_begin sets (full-width scissor, the draw area's rows,
   * the S sample-grid shift) plus each entry's shift and backdrop stretch. */
  static void hiw_replay_wide(void) {
@@ -2123,7 +2222,7 @@ index 44ac6bbb..5c6c12ca 100644
      for (int i = 0; i < s_hq_n; i++) {
          const HiCmd *c = &s_hq[i];
          if (!c->wfbo) continue;
-@@ -2693,10 +2792,10 @@ static void hiw_replay_wide(void) {
+@@ -2693,10 +2815,10 @@ static void hiw_replay_wide(void) {
              glViewport(0, 0, g_wide_w * S, VRAM_H * S);
              glEnable(GL_SCISSOR_TEST);
              p_glUseProgram(s_geo_prog);
@@ -2136,7 +2235,22 @@ index 44ac6bbb..5c6c12ca 100644
              p_glUniform1f(s_tex_uXhalf, (float)g_wide_w / 2.0f);
              p_glUniform1i(s_uVram, 0);
              p_glActiveTexture(PSXGL_TEXTURE0);
-@@ -2715,6 +2814,25 @@ static void hiw_replay_wide(void) {
+@@ -2707,7 +2829,13 @@ static void hiw_replay_wide(void) {
+         if (sy < 0) { sh += sy; sy = 0; }
+         if (sy + sh > VRAM_H) sh = VRAM_H - sy;
+         if (sh < 0) sh = 0;
+-        glScissor(0, sy * S, g_wide_w * S, sh * S);
++        int sx = 0, sw = g_wide_w;
++        for (int k = 0; k < WIDE_MAX_SURF; k++)   /* its surface's base: a side-by-side split's half */
++            if (s_wide_fbo[k] == c->wfbo && s_wide_base[k] >= 0) {
++                wide_split_x_area(c->ax0, c->ax1, s_wide_base[k], &sx, &sw);
++                break;
++            }
++        glScissor(sx * S, sy * S, sw * S, sh * S);
+         if (c->kind == HQ_TEX) {
+             if (cur != HQ_TEX) {
+                 p_glUseProgram(s_tex_prog);
+@@ -2715,6 +2843,25 @@ static void hiw_replay_wide(void) {
                  p_glBindBuffer(PSXGL_ARRAY_BUFFER, s_tex_vbo);
                  cur = HQ_TEX;
              }
@@ -2162,7 +2276,7 @@ index 44ac6bbb..5c6c12ca 100644
              p_glUniform1f(s_tex_uXoff, (float)c->wdx);
              p_glUniform1f(s_tex_uXscale, c->wscale);
              p_glUniform1f(s_tex_uXcenter, c->wcenter);
-@@ -2726,6 +2844,14 @@ static void hiw_replay_wide(void) {
+@@ -2726,6 +2873,14 @@ static void hiw_replay_wide(void) {
                             s_hq_v + c->vfirst, PSXGL_STREAM_DRAW);
              tex_draw_passes_ex(c->vcount, c->semi, c->mask, c->check, 0);
          } else {
@@ -2177,7 +2291,7 @@ index 44ac6bbb..5c6c12ca 100644
              if (cur != HQ_GEO) {
                  p_glUseProgram(s_geo_prog);
                  p_glBindVertexArray(s_geo_vao);
-@@ -2743,6 +2869,12 @@ static void hiw_replay_wide(void) {
+@@ -2743,6 +2898,12 @@ static void hiw_replay_wide(void) {
          }
      }
      if (!any) return;
@@ -2190,7 +2304,7 @@ index 44ac6bbb..5c6c12ca 100644
      p_glUseProgram(s_geo_prog);
      p_glUniform1f(s_geo_uXscale, 1.0f);
      p_glUniform1f(s_geo_uXcenter, 0.0f);
-@@ -2757,7 +2889,7 @@ static void hiw_replay_wide(void) {
+@@ -2757,7 +2918,7 @@ static void hiw_replay_wide(void) {
   * command touches is not bound. */
  static void hiw_flush_queue(void) {
      if (s_hq_n == 0) return;
@@ -2199,7 +2313,7 @@ index 44ac6bbb..5c6c12ca 100644
      int S = s_out_scale;
      s_hq_flushes++;
      for (int t = 0; t < s_hiw_n; t++) {
-@@ -2851,6 +2983,34 @@ static void flush_tex_batch(void) {
+@@ -2851,6 +3012,34 @@ static void flush_tex_batch(void) {
      p_glBindBuffer(PSXGL_ARRAY_BUFFER, s_tex_vbo);
      p_glBufferData(PSXGL_ARRAY_BUFFER, (ptrdiff_t)(nverts * TEXV * sizeof(float)), s_tb, PSXGL_STREAM_DRAW);
  
@@ -2234,7 +2348,7 @@ index 44ac6bbb..5c6c12ca 100644
      tex_batch_draw_passes(nverts, semi);
  
      /* Native-wide mirror — skipped for a batch fully inside the 4:3 frame (its
-@@ -2862,7 +3022,12 @@ static void flush_tex_batch(void) {
+@@ -2862,7 +3051,12 @@ static void flush_tex_batch(void) {
      /* Windowed high-resolution surface: the same batch at S, queued and
       * replayed in one render pass at the next sync point (see s_hq), with its
       * native-wide mirror. No-op unless that mode is engaged. */
@@ -2248,7 +2362,7 @@ index 44ac6bbb..5c6c12ca 100644
  
      if (mirror) {   /* native-wide mirror */
          int dx = wide_dx();
-@@ -2870,15 +3035,43 @@ static void flush_tex_batch(void) {
+@@ -2870,15 +3064,43 @@ static void flush_tex_batch(void) {
          gl_perf_mirror_begin();
          wide_target_begin(dx, s_tex_uXoff, s_tex_uXhalf);
          wide_set_bd_scale(s_tex_uXscale, s_tex_uXcenter);
@@ -2292,7 +2406,7 @@ index 44ac6bbb..5c6c12ca 100644
  /* Flat / gouraud GEO batch — MotK title/char-select starfields issue ~30k/s
   * GP0(68h) 1x1 dots; each was two immediate gpu_triangle draws (BufferData +
   * DrawArrays each). Coalesce opaque/semi-uniform tris into one draw. */
-@@ -2936,6 +3129,9 @@ static void flush_flat_batch(void) {
+@@ -2936,6 +3158,9 @@ static void flush_flat_batch(void) {
      if (s_fb_n == 0) return;
      int nverts = s_fb_n, semi = s_fb_semi, mask = s_fb_mask, nl = s_fbl_n;
      GLenum fmode = s_fb_mode;
@@ -2302,7 +2416,7 @@ index 44ac6bbb..5c6c12ca 100644
      s_fb_n = 0;
      s_fbl_n = 0;
  
-@@ -2953,7 +3149,8 @@ static void flush_flat_batch(void) {
+@@ -2953,7 +3178,8 @@ static void flush_flat_batch(void) {
      else glDrawArrays(fmode, 0, nverts);
      int mirror = g_wide_cur && !s_wide_suppress && s_ws_ablate != 1 &&
                   !(!g_ws_bd_stretch_on && mirror_flat_batch_center_only(nverts));
@@ -2312,7 +2426,7 @@ index 44ac6bbb..5c6c12ca 100644
  
      if (mirror) {
          int dx = wide_dx();
-@@ -3123,6 +3320,7 @@ static void gpu_geometry(GLenum mode, const int *xs, const int *ys,
+@@ -3123,6 +3349,7 @@ static void gpu_geometry(GLenum mode, const int *xs, const int *ys,
          if (is_line && s_hr_scale > 1) {
              draw_mode = GL_TRIANGLES; draw_verts = quad; draw_n = 6;
          }
@@ -2320,7 +2434,7 @@ index 44ac6bbb..5c6c12ca 100644
          hr_begin(1);
          if (semi >= 0) apply_psx_blend(semi); else glDisable(GL_BLEND);
          mask_stencil(s_mask_set);
-@@ -3220,6 +3418,13 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
+@@ -3220,6 +3447,13 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
                                    int semi, const int *lim) {
      int lim_buf[4];
      int uv_buf[6];
@@ -2334,7 +2448,7 @@ index 44ac6bbb..5c6c12ca 100644
      if (!lim) {
          /* Poly path: exact sampled bounds from the ORIGINAL uvs, then the
           * center-sampling mirror compensation (rect prims arrive with their
-@@ -3275,7 +3480,30 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
+@@ -3275,7 +3509,30 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
           * cannot alias a render target, keeps painter order, and still splits
           * on opaque transitions, bank/state changes, masking or subtraction. */
          int isolate = semi >= 0 &&
@@ -2366,7 +2480,7 @@ index 44ac6bbb..5c6c12ca 100644
          int reason = -1;
          if (s_tb_n > 0) {
              if (s_tb_bank_tex != s_selected_bank_tex) reason = 0;
-@@ -3284,6 +3512,7 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
+@@ -3284,6 +3541,7 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
              else if (s_mask_set != s_tb_mask) reason = 2;
              else if (s_tex_filter != s_tb_filter) reason = 3;
              else if (gate != s_tb_gate) reason = 4;
@@ -2374,7 +2488,7 @@ index 44ac6bbb..5c6c12ca 100644
              else if (twx != s_tb_twin[0] || twy != s_tb_twin[1] ||
                       tox != s_tb_twin[2] || toy != s_tb_twin[3]) reason = 5;
          }
-@@ -3295,13 +3524,19 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
+@@ -3295,13 +3553,19 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
          if (s_tb_n == 0) {            /* opening a batch: capture its keyed state */
              s_tb_semi = batch_semi; s_tb_mask = s_mask_set; s_tb_filter = s_tex_filter; s_tb_gate = gate;
              s_tb_bank_tex = s_selected_bank_tex;
@@ -2395,7 +2509,7 @@ index 44ac6bbb..5c6c12ca 100644
              vp[4] = col[i*3+0];     vp[5] = col[i*3+1];     vp[6] = col[i*3+2];   vp[7] = 1.0f;
              vp[8]  = (float)base_x;  vp[9]  = (float)base_y;        /* a_tpage  */
              vp[10] = (float)clut_x;  vp[11] = (float)clut_y;        /* a_clut   */
-@@ -3310,6 +3545,16 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
+@@ -3310,6 +3574,16 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
              vp[16] = (float)lim[2];  vp[17] = (float)lim[3];
              vp[18] = semi >= 0 ? (float)(semi + 1) : 0.0f;          /* a_semi code */
              vp[19] = s_pq_valid ? s_pq[i] : 0.0f;                   /* a_q; 0 = affine */
@@ -2412,7 +2526,22 @@ index 44ac6bbb..5c6c12ca 100644
          }
          s_tb_n += 3;
          if (isolate) flush_tex_batch();   /* draw this semi prim alone, in submission order */
-@@ -3595,6 +3840,22 @@ static void glb_set_precise_triangle(int enabled,
+@@ -3388,7 +3662,13 @@ static void gpu_flat_rect(int x,int y,int w,int h,uint16_t c,int semi) {
+             hiw_flush_queue();   /* windowed: queued wide mirrors land first */
+             hr_begin(0);
+             gl_perf_mirror_begin();
+-            wide_flat_rect_direct(0, y, g_wide_w, h, c, semi);
++            int sx = 0, sw = g_wide_w, ry = y, rh = h;
++            wide_split_x(&sx, &sw);   /* one view's half of a side-by-side split */
++            if (sw != g_wide_w) {     /* and its rows, as the draw area clips it */
++                if (ry < s_area_y1) { rh -= s_area_y1 - ry; ry = s_area_y1; }
++                if (ry + rh > s_area_y2 + 1) rh = s_area_y2 + 1 - ry;
++            }
++            if (rh > 0) wide_flat_rect_direct(sx, ry, sw, rh, c, semi);
+             gl_perf_mirror_end();
+             hr_end();
+         }
+@@ -3595,6 +3875,22 @@ static void glb_set_precise_triangle(int enabled,
      }
      sw_set_precise_triangle(enabled, x0,y0, x1,y1, x2,y2);
  }
@@ -2435,7 +2564,7 @@ index 44ac6bbb..5c6c12ca 100644
  static void glb_set_perspective_triangle(int enabled, float q0, float q1, float q2) {
      s_pq_valid = (enabled && q0 > 0.0f && q1 > 0.0f && q2 > 0.0f) ? 1 : 0;
      s_pq[0] = q0; s_pq[1] = q1; s_pq[2] = q2;
-@@ -3611,7 +3872,7 @@ static void glb_set_draw_offset(int x,int y) { flush_flat_batch(); flush_tex_bat
+@@ -3611,7 +3907,7 @@ static void glb_set_draw_offset(int x,int y) { flush_flat_batch(); flush_tex_bat
   * SW @ 1× for authority, then GPU @ s_out_scale for present quality. */
  /* The sub-pixel / perspective override describes exactly one triangle; drop it
   * once that triangle has been submitted so a later prim can never inherit it. */
@@ -2444,7 +2573,7 @@ index 44ac6bbb..5c6c12ca 100644
  
  static void glb_draw_flat_triangle(int x0,int y0,int x1,int y1,int x2,int y2,uint16_t col) {
      if (s_cpu_auth_dual || !s_raster_ok)
-@@ -4229,6 +4490,7 @@ static int init_gpu_raster(void) {
+@@ -4229,6 +4525,7 @@ static int init_gpu_raster(void) {
      s_geo_uXoff  = p_glGetUniformLocation(s_geo_prog, "u_xoff");
      s_geo_uXhalf = p_glGetUniformLocation(s_geo_prog, "u_xhalf");
      s_tex_uXoff  = p_glGetUniformLocation(s_tex_prog, "u_xoff");
@@ -2452,7 +2581,7 @@ index 44ac6bbb..5c6c12ca 100644
      s_tex_uXhalf = p_glGetUniformLocation(s_tex_prog, "u_xhalf");
      s_geo_uXscale  = p_glGetUniformLocation(s_geo_prog, "u_xscale");
      s_geo_uXcenter = p_glGetUniformLocation(s_geo_prog, "u_xcenter");
-@@ -4298,6 +4560,12 @@ static int init_gpu_raster(void) {
+@@ -4298,6 +4595,12 @@ static int init_gpu_raster(void) {
          p_glVertexAttribPointer(7, 4, GL_FLOAT, GL_FALSE, st, (void*)(14*sizeof(float))); p_glEnableVertexAttribArray(7); /* limits */
          p_glVertexAttribPointer(8, 1, GL_FLOAT, GL_FALSE, st, (void*)(18*sizeof(float))); p_glEnableVertexAttribArray(8); /* semi   */
          p_glVertexAttribPointer(9, 1, GL_FLOAT, GL_FALSE, st, (void*)(19*sizeof(float))); p_glEnableVertexAttribArray(9); /* q      */
@@ -2465,7 +2594,7 @@ index 44ac6bbb..5c6c12ca 100644
      }
  
      p_glGenVertexArrays(1, &s_blit_vao);
-@@ -7003,6 +7271,8 @@ static const GpuRenderBackend GL_BACKEND = {
+@@ -7003,6 +7306,8 @@ static const GpuRenderBackend GL_BACKEND = {
      .set_texture_window = glb_set_texture_window, .set_color_modulation = glb_set_color_modulation,
      .set_precise_triangle = glb_set_precise_triangle,
      .set_perspective_triangle = glb_set_perspective_triangle,
@@ -3366,7 +3495,7 @@ index 0dc8e173..a147bcdb 100644
      if (!handle) return 0;
      auto* reader = static_cast<PS1::ISOReader*>(handle);
 diff --git a/runtime/src/main.cpp b/runtime/src/main.cpp
-index a5241863..990382ad 100644
+index a5241863..351b26ec 100644
 --- a/runtime/src/main.cpp
 +++ b/runtime/src/main.cpp
 @@ -16,6 +16,7 @@
@@ -3387,7 +3516,31 @@ index a5241863..990382ad 100644
  #include "psx_sdl.h"
  #if defined(PSX_SDL3)
  /*
-@@ -523,6 +527,14 @@ static uint64_t s_fps_last_frame = 0;
+@@ -404,14 +408,23 @@ static int g_force_digital_pads = 0;
+ /* Offline seat ceiling from game.toml players, optionally capped at 2 when
+  * the launcher Multitap toggle is off (3+ player titles). Netplay ignores
+  * this and arms multitap whenever session slot_count > 2. */
++/* psx_mod_set_offline_port_ceiling: a plugin serving players 3+ itself. */
++static int g_mod_port_ceiling = 0;
+ static void apply_offline_pad_count(int game_players, bool multitap_enabled)
+ {
+     int n = game_players > 0 ? game_players : 1;
+     if (n > PSX_MAX_PLAYERS) n = PSX_MAX_PLAYERS;
+     if (game_players >= 3 && !multitap_enabled && n > 2)
+         n = 2;
++    if (g_mod_port_ceiling > 0 && n > g_mod_port_ceiling)
++        n = g_mod_port_ceiling;
+     g_offline_pad_count = n;
+ }
++extern "C" void psx_mod_set_offline_port_ceiling(int ports) {
++    g_mod_port_ceiling = ports > 0 ? ports : 0;
++    if (g_mod_port_ceiling > 0 && g_offline_pad_count > g_mod_port_ceiling)
++        g_offline_pad_count = g_mod_port_ceiling;
++}
+ /* ARGB8888 staging buffer. The 576-row maximum preserves the full interlaced
+  * PAL active canvas. Allocated once the supersampling scale is known. */
+ static uint32_t*     sdl_pixel_buf = nullptr;
+@@ -523,6 +536,14 @@ static uint64_t s_fps_last_frame = 0;
  static std::string s_fps_base_title;
  static int      s_fps_telemetry_enabled = -1; /* -1 = unread env */
  static FramePacer s_frame_pacer = { 0 };
@@ -3402,7 +3555,7 @@ index a5241863..990382ad 100644
  static int      s_turbo_present_skip = 0;
  static int      s_fmv_skip_present_skip = 0;
  /* Netplay + depth24: present every other vblank (admit still every tick). */
-@@ -538,6 +550,18 @@ static int      s_d24_cutover_blank = 0;
+@@ -538,6 +559,18 @@ static int      s_d24_cutover_blank = 0;
  /* Savestate restore → audio pump: re-anchor last_cycles (declared early so
   * psx_frontend_on_savestate_loaded can set it). */
  static int      g_audio_cycle_resync = 0;
@@ -3421,7 +3574,7 @@ index a5241863..990382ad 100644
  
  static void smooth_60_reset(void) {
      g_smooth_60_state.previous_source.clear();
-@@ -1040,6 +1064,7 @@ extern "C" void psx_frontend_on_savestate_loaded(void) {
+@@ -1040,6 +1073,7 @@ extern "C" void psx_frontend_on_savestate_loaded(void) {
      s_fps_last_frame = 0;
      /* Re-anchor guest-cycle→sample budgeting (pump clears queued PCM too). */
      g_audio_cycle_resync = 1;
@@ -3429,7 +3582,7 @@ index a5241863..990382ad 100644
      /* Depth24 FMV: drop ephemeral present hold/cutover so restored VRAM shows.
       * Upload span came back with the GPU snap; treat MDEC as already active if
       * depth24 is on so we don't full-black the first post-load presents. */
-@@ -1061,6 +1086,20 @@ extern "C" void psx_frontend_on_savestate_loaded(void) {
+@@ -1061,6 +1095,20 @@ extern "C" void psx_frontend_on_savestate_loaded(void) {
      post_load_probe_arm();
  }
  
@@ -3450,7 +3603,7 @@ index a5241863..990382ad 100644
  /* Rollback snap apply / realign — keep depth24 hold clear + restage. Full
   * savestate present thrash (post_load_probe) stays disk-only. When the tip
   * is already in FMV/media, mirror the disk cutover reset so resume into
-@@ -1069,6 +1108,7 @@ extern "C" void psx_frontend_on_rb_snap_loaded(void) {
+@@ -1069,6 +1117,7 @@ extern "C" void psx_frontend_on_rb_snap_loaded(void) {
      const int media = gpu_display_is_depth24() || mdec_recently_active(8) ||
                        cdrom_fmv_stream_pending() || cdrom_xa_stream_active();
      g_audio_cycle_resync = 1;
@@ -3458,7 +3611,7 @@ index a5241863..990382ad 100644
      gpu_depth24_on_savestate_loaded();
      s_d24_cutover_blank = 0;
      if (media) {
-@@ -1077,10 +1117,16 @@ extern "C" void psx_frontend_on_rb_snap_loaded(void) {
+@@ -1077,10 +1126,16 @@ extern "C" void psx_frontend_on_rb_snap_loaded(void) {
          s_disabled_frame_presented = false;
          s_force_present_after_load = true;
      }
@@ -3479,7 +3632,7 @@ index a5241863..990382ad 100644
      /* §63: guest SIO came from the snap — drop Live pad-edge trackers. */
      psx_netplay_on_rb_snap_loaded();
  }
-@@ -1279,6 +1325,7 @@ static int           g_video_screen   = 0;  /* 0=raw,1=crt,2=composite,3=trinitr
+@@ -1279,6 +1334,7 @@ static int           g_video_screen   = 0;  /* 0=raw,1=crt,2=composite,3=trinitr
  static int           g_video_win_w    = 0;    /* 0 = fit the display; see clamp_window_aspect */
  static bool          g_audio_spu_hq   = false; /* SPU float-shadow (env overrides) */
  static int           g_audio_freq     = 44100; /* host device request */
@@ -3487,7 +3640,7 @@ index a5241863..990382ad 100644
  static int           g_auto_skip_fmv  = 0;   /* skip FMVs the instant they're detected */
  /* Local rewind is opt-in: the snap ring is whole-machine state on a frame
   * cadence, too much to charge every host for a feature many never open. */
-@@ -1661,6 +1708,14 @@ extern "C" int psx_mod_set_frame_interpolation_source(uint32_t source) {
+@@ -1661,6 +1717,14 @@ extern "C" int psx_mod_set_frame_interpolation_source(uint32_t source) {
      return 1;
  }
  
@@ -3502,7 +3655,7 @@ index a5241863..990382ad 100644
  extern "C" int psx_mod_set_auto_skip_fmv(int enabled) {
      if (enabled != 0 && enabled != 1) {
          std::fprintf(stderr,
-@@ -2394,6 +2449,61 @@ static std::filesystem::path exe_dir_from_argv(const char* argv0) {
+@@ -2394,6 +2458,61 @@ static std::filesystem::path exe_dir_from_argv(const char* argv0) {
      return exe_dir;
  }
  
@@ -3564,7 +3717,7 @@ index a5241863..990382ad 100644
  static std::filesystem::path resolve_existing_runtime_path(const char* requested,
                                                             const char* argv0) {
      namespace fs = std::filesystem;
-@@ -2834,6 +2944,12 @@ static std::filesystem::path resolve_disc_for_runtime(const std::filesystem::pat
+@@ -2834,6 +2953,12 @@ static std::filesystem::path resolve_disc_for_runtime(const std::filesystem::pat
                                                        const char* disc_override,
                                                        const std::string& game_id,
                                                        const char* argv0) {
@@ -3577,7 +3730,7 @@ index a5241863..990382ad 100644
      if (disc_override && disc_override[0]) {
          std::filesystem::path p = normalize_disc_path_for_launch(disc_override);
          return validate_disc_for_launch(p, game_id) ? p : std::filesystem::path{};
-@@ -3417,7 +3533,7 @@ static void sdl_audio_pump(bool discard_output = false) {
+@@ -3417,7 +3542,7 @@ static void sdl_audio_pump(bool discard_output = false) {
       * (queue full / !drc / no device) while the other kept advancing. */
      const uint32_t bytes_per_frame = sizeof(int16_t) * 2u;
      const bool legacy = audio_legacy_mode();
@@ -3586,7 +3739,7 @@ index a5241863..990382ad 100644
      static int had_audio = 0;
      uint32_t queued = 0;   /* RENDER event b: bytes (legacy) / fill ms (bridge) */
      int host_queue_ok = 0;
-@@ -3471,32 +3587,27 @@ static void sdl_audio_pump(bool discard_output = false) {
+@@ -3471,32 +3596,27 @@ static void sdl_audio_pump(bool discard_output = false) {
       * produced vs 44100/s consumed = recurring ring underruns no +/-0.5%
       * DRC trim could absorb during jitter spikes). */
      extern uint64_t psx_cycle_count;
@@ -3626,7 +3779,7 @@ index a5241863..990382ad 100644
      }
  
      audio_trace_event(AUDIO_EV_RENDER, (uint32_t)frames, queued);
-@@ -3649,6 +3760,17 @@ struct RuntimePerfState {
+@@ -3649,6 +3769,17 @@ struct RuntimePerfState {
  
  static RuntimePerfState g_runtime_perf;
  
@@ -3644,7 +3797,7 @@ index a5241863..990382ad 100644
  static bool runtime_perf_parse_window(const char *text, uint64_t *start,
                                        uint64_t *end) {
      if (!text || !text[0]) return false;
-@@ -3967,6 +4089,12 @@ static AudioGate s_audio_gate = AUDIO_GATE_NORMAL;
+@@ -3967,6 +4098,12 @@ static AudioGate s_audio_gate = AUDIO_GATE_NORMAL;
  
  /* Invoked from the guest-derived VBlank edge (interrupts.c). */
  static void sdl_audio_pump_midframe(void) {
@@ -3657,7 +3810,7 @@ index a5241863..990382ad 100644
      /* Device optional: SPU still advances from guest cycles (netplay-safe). */
      switch (s_audio_gate) {
      case AUDIO_GATE_MUTED:
-@@ -5890,6 +6018,70 @@ done:
+@@ -5890,6 +6027,84 @@ done:
      freeze_heartbeat_set_paused(0);
  }
  
@@ -3682,6 +3835,20 @@ index a5241863..990382ad 100644
 + * low-latency re-sample of the same frame reapplies its answer). */
 +static PSXModPadHook s_mod_pad_hook;
 +extern "C" void psx_mod_set_pad_hook(PSXModPadHook hook) { s_mod_pad_hook = hook; }
++static int capture_pad_slot(int s, PsxNetPad* out);
++extern "C" int psx_mod_read_player_pad(int player, PSXModPad* out) {
++    if (!out) return 0;
++    out->buttons = 0xFFFFu;
++    out->lx = out->ly = out->rx = out->ry = 0x80u;
++    out->analog = 0; out->connected = 0;
++    if (player < 0 || player >= PSX_MAX_PLAYERS) return 0;
++    PsxNetPad p;
++    if (!capture_pad_slot(player, &p)) return 0;
++    out->buttons = p.buttons;
++    out->lx = p.lx; out->ly = p.ly; out->rx = p.rx; out->ry = p.ry;
++    out->analog = p.analog; out->connected = 1;
++    return 1;
++}
 +
 +static void sample_pad_via_mod_hook(int override) {
 +    extern uint64_t s_frame_count;
@@ -3728,7 +3895,7 @@ index a5241863..990382ad 100644
  static void sample_pad_into_sio(int override) {
      /* Selfcheck fighter mash owns P1 when enabled (headless-safe). */
      if (override < 0) {
-@@ -5897,8 +6089,10 @@ static void sample_pad_into_sio(int override) {
+@@ -5897,8 +6112,10 @@ static void sample_pad_into_sio(int override) {
          if (psx_selfcheck_mash_override(&mash))
              override = (int)mash;
      }
@@ -3739,7 +3906,7 @@ index a5241863..990382ad 100644
          return;
      }
      int n = g_offline_pad_count;
-@@ -5926,6 +6120,7 @@ static void sample_pad_into_sio(int override) {
+@@ -5926,6 +6143,7 @@ static void sample_pad_into_sio(int override) {
                                   0, 0);
          }
      }
@@ -3747,7 +3914,7 @@ index a5241863..990382ad 100644
  }
  
  static void sample_headless_pad_into_sio(int override) {
-@@ -6773,12 +6968,13 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
+@@ -6773,12 +6991,13 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
  
      /* Check debug server input override. */
      int override = debug_server_get_input_override();
@@ -3762,7 +3929,7 @@ index a5241863..990382ad 100644
  #endif
  
      {
-@@ -7082,6 +7278,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
+@@ -7082,6 +7301,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
           * the arm writes SIO once, host-latched, and would not replay. */
          psx_selfcheck_finish_frame(
              (g_offline_pad_count >= 3 && !sio_get_multitap()) ? 1 : 0);
@@ -3770,7 +3937,7 @@ index a5241863..990382ad 100644
      }
      if (!g_headless) update_controller_rumble();
  
-@@ -7101,7 +7298,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
+@@ -7101,7 +7321,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
      int load_run_value = 0;
      static int load_run = 0;
      static int release_run = 0;
@@ -3779,7 +3946,7 @@ index a5241863..990382ad 100644
          !psx_selfcheck_resim_active()) {
          /* Require a short sustained predicate on entry, then retain turbo over
           * a short false gap after it has engaged. Netplay / selfcheck keep
-@@ -7153,7 +7350,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
+@@ -7153,7 +7373,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
      int fmv_skip_active = 0;
      /* Never inject START / poke movie totals under netplay — host-side skip
       * forks peers (and stomps SIO after sealed publish during resim). */
@@ -3788,7 +3955,7 @@ index a5241863..990382ad 100644
          !psx_selfcheck_resim_active()) {
          uint32_t mc = mdec_get_decode_count();
          int mdec_decoding = (mc != s_fmv_skip_last_mdec);
-@@ -7191,6 +7388,8 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
+@@ -7191,6 +7411,8 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
      if (!psx_netplay_is_resimulating() && !psx_selfcheck_resim_active()) {
          sdl_audio_update(fmv_skip_active,
                           turbo_loads_active && g_turbo_audio_sink_enabled);
@@ -3797,7 +3964,7 @@ index a5241863..990382ad 100644
      }
  #endif
  
-@@ -7361,7 +7560,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
+@@ -7361,7 +7583,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
           * vsync-light box). Re-stamp the ring's input mark to measure from here.
           * Self-check record keeps pads boundary-latched (netplay tick
           * semantics) — the mid-frame re-sample would fork the resim. */
@@ -3806,7 +3973,7 @@ index a5241863..990382ad 100644
              SDL_GameControllerUpdate();  /* refresh pad state after the wait */
              SDL_PumpEvents();            /* refresh keyboard state */
              sample_pad_into_sio(override);
-@@ -7408,6 +7607,12 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
+@@ -7408,6 +7630,12 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
       * live every vblank. Frames at/below the watermark are a rewound
       * re-play; hold-last exactly as before so §63 edge-input re-show
       * (pad-log DUP_SIO) stays impossible. */
@@ -3819,7 +3986,7 @@ index a5241863..990382ad 100644
      if (psx_netplay_is_resimulating()) {
          uint32_t rem = psx_netplay_rb_confirmed_remaining();
          uint32_t sim = psx_netplay_sim_tick();
-@@ -7920,6 +8125,7 @@ static void sdl_vblank_present(void) {
+@@ -7920,6 +8148,7 @@ static void sdl_vblank_present(void) {
       * further guest progress. Longjmps on success — keeps every resim load
       * on the same VBlank boundary (BB fast-poll tails forked #2 vs #3). */
      psx_selfcheck_flush_load();
@@ -3827,7 +3994,7 @@ index a5241863..990382ad 100644
      if (!ep.do_epilogue)
          return;
      if (!psx_return_to_lobby_requested())
-@@ -7931,6 +8137,8 @@ static void sdl_vblank_present(void) {
+@@ -7931,6 +8160,8 @@ static void sdl_vblank_present(void) {
          return;
      if (psx_netplay_is_resimulating() || psx_netplay_rb_tip_holding())
          return;
@@ -3836,7 +4003,7 @@ index a5241863..990382ad 100644
      if (!gpu_display_is_depth24() && psx_netplay_catchup_budget() > 0) {
          psx_netplay_catchup_consume_frame();
          return;
-@@ -8219,7 +8427,12 @@ namespace {
+@@ -8219,7 +8450,12 @@ namespace {
          // netplay-capable titles; ordinary offline disc verification is
          // strictly serial/header/optional-CRC based.
          if (!id.opened || !id.has_header)                            out->verdict = 3; // bad
@@ -3850,7 +4017,7 @@ index a5241863..990382ad 100644
          else if (id.expected_crc_given && id.crc_computed && !id.crc_matches) out->verdict = 2; // warn
          else if (g_lnch_netplay_available && !id.netplay_ok)         out->verdict = 2; // TOC/cue
          else                                                          out->verdict = 1; // ok
-@@ -13030,6 +13243,7 @@ int main(int argc, char** argv) {
+@@ -13030,6 +13266,7 @@ int main(int argc, char** argv) {
                      gc.netplay_required_disc_fps[i];
              }
              if (!gc.discs.empty()) resolved_disc = gc.discs.front();
@@ -3858,7 +4025,7 @@ index a5241863..990382ad 100644
              if (gc.runtime.has_memcard_dir)  memcard_dir   = gc.runtime.memcard_dir;
              if (gc.runtime.has_window_title) window_title  = gc.runtime.window_title;
              if (gc.runtime.has_debug_port)   debug_port    = gc.runtime.debug_port;
-@@ -14203,6 +14417,11 @@ int main(int argc, char** argv) {
+@@ -14203,6 +14440,11 @@ int main(int argc, char** argv) {
                      resolved_disc = cli_disc;
              }
              std::string rui_initial_disc = resolved_disc.string();
@@ -3870,7 +4037,7 @@ index a5241863..990382ad 100644
              std::string rui_title = (game_name.empty() ? std::string("PSX") : game_name)
                                       + " - Launcher";
  
-@@ -14927,6 +15146,7 @@ int main(int argc, char** argv) {
+@@ -14927,6 +15169,7 @@ int main(int argc, char** argv) {
      if (game_config_path || disc_override_path || !resolved_disc.empty()) {
          resolved_disc = resolve_disc_for_runtime(
              resolved_disc, disc_override_path, game_id, argv[0]);
@@ -3878,7 +4045,7 @@ index a5241863..990382ad 100644
          if (game_config_path && resolved_disc.empty()) {
              std::fprintf(stderr, "psxrecomp: no disc image selected; exiting.\n");
              return 1;
-@@ -15498,6 +15718,7 @@ session_reboot:
+@@ -15498,6 +15741,7 @@ session_reboot:
    if (g_headless) {
      audio_trace_init();
      psx_set_midframe_audio_pump(sdl_audio_pump_midframe);
@@ -3886,7 +4053,7 @@ index a5241863..990382ad 100644
      sdl_audio_pump_midframe();
    }
  #endif
-@@ -15597,6 +15818,7 @@ session_reboot:
+@@ -15597,6 +15841,7 @@ session_reboot:
       * depend on a successful host open (Win↔Linux aux/spu fork). Routed
       * through the gated wrapper so turbo mute/sink still apply. */
      psx_set_midframe_audio_pump(sdl_audio_pump_midframe);
@@ -3895,7 +4062,7 @@ index a5241863..990382ad 100644
       * Otherwise the first D-1 quiet-prefix service becomes the epoch and shifts
       * every nominal 768-cycle sample boundary. */
 diff --git a/runtime/src/memory.c b/runtime/src/memory.c
-index 6f63240e..9b1b5407 100644
+index 6f63240e..347e6222 100644
 --- a/runtime/src/memory.c
 +++ b/runtime/src/memory.c
 @@ -47,9 +47,76 @@ static uint8_t mod_memory[MOD_MEMORY_SIZE];
@@ -4102,6 +4269,24 @@ index 6f63240e..9b1b5407 100644
  /* Exposed for inlined main-RAM load helpers in psx_cyc.h (VLC/decode hot path). */
  uint8_t *g_psx_ram = ram;
  /* PSX_LOAD_DELAY gate (default on). −1 = unread; 0/1 after first resolve. */
+@@ -1735,6 +1892,17 @@ static void render_pass_store(uint32_t addr, uint32_t val, uint32_t width) {
+     t.scratchpad_size = SCRATCHPAD_SIZE;
+     t.isolate_cache = (sr_ptr && (*sr_ptr & 0x10000u)) ? 1 : 0;
+     t.mmio_write = render_pass_mmio_write;
++    if (!t.isolate_cache && addr < 0xC0000000u) {   /* the RAM page saved first (copy-on-write) */
++        extern void render_pass_cow_ram(uint32_t phys);
++        uint32_t phys = addr & 0x1FFFFFFFu;
++        if (phys < 0x00800000u) {
++            phys &= t.ram_size - 1u;
++            if (phys < t.ram_size) {
++                render_pass_cow_ram(phys);
++                render_pass_cow_ram(phys + width - 1u);
++            }
++        }
++    }
+     cls = render_pass_store_to(&t, addr, val, width);
+     if (cls >= 0) g_render_pass_dropped_writes[cls]++;
+ }
 diff --git a/runtime/src/mod_runtime.cpp b/runtime/src/mod_runtime.cpp
 index d5600377..ceb3b922 100644
 --- a/runtime/src/mod_runtime.cpp
@@ -4561,6 +4746,23 @@ index 4bfe7460..db4365e0 100644
      if (g_psx_cyc_local_acc) *g_psx_cyc_local_acc = 0;
      g_psx_cyc_local_acc    = NULL;
      g_psx_cyc_batch        = 0;
+diff --git a/runtime/src/psx_keybinds.c b/runtime/src/psx_keybinds.c
+index 2cdea345..e4fc0504 100644
+--- a/runtime/src/psx_keybinds.c
++++ b/runtime/src/psx_keybinds.c
+@@ -308,8 +308,10 @@ static void load_ini(const char *path) {
+         trim(key); trim(val);
+         for (char *c = key; *c; c++) *c = (char)tolower((unsigned char)*c);
+         if (!current) continue;
+-        /* Optional alternate binding after a comma: "cross = X, Mouse1". */
+-        char *comma = strchr(val, ',');
++        /* Optional alternate binding after a comma: "cross = X, Mouse1".
++         * A comma as the first character is the Comma key itself
++         * ("triangle = ," or "triangle = ,, X"), not the separator. */
++        char *comma = val[0] ? strchr(val + 1, ',') : NULL;
+         char *alt_val = NULL;
+         if (comma) { *comma = '\0'; alt_val = comma + 1; trim(val); trim(alt_val); }
+         for (int i = 0; i < PSXKB_N; i++) {
 diff --git a/runtime/src/psx_modrb.c b/runtime/src/psx_modrb.c
 new file mode 100644
 index 00000000..f9d2e112
@@ -4993,10 +5195,40 @@ index 0f0899be..ab481489 100644
          return;
      if (!cpu || psx_netplay_active())
 diff --git a/runtime/src/render_pass.c b/runtime/src/render_pass.c
-index 891f0d2c..4e0e3d10 100644
+index 891f0d2c..51d4be22 100644
 --- a/runtime/src/render_pass.c
 +++ b/runtime/src/render_pass.c
-@@ -215,6 +215,9 @@ static PsxCycleFreeze s_freeze;
+@@ -209,12 +209,39 @@ typedef struct RenderPassCheckpoint {
+ 
+ static uint8_t *s_ram_copy;          /* s_ram_copy_cap bytes */
+ static uint32_t s_ram_copy_cap;
++/* Copy-on-write checkpoint of RAM: a pass's RAM stores all go through
++ * render_pass_store (memory.c), which saves each 4 KB page the first time it
++ * is written; the restore puts back only those pages. (A full 8 MB copy each
++ * way per pass cost milliseconds a frame for a few pages a pass touches.)
++ * PSX_PASS_FULL_COPY=1: the whole RAM each way, as before. */
++#define RP_COW_PAGE_SHIFT 12u
++#define RP_COW_PAGES (0x00800000u >> RP_COW_PAGE_SHIFT)
++static uint32_t s_cow_bits[RP_COW_PAGES / 32u];
++static uint16_t s_cow_list[RP_COW_PAGES];
++static uint32_t s_cow_n;
++static int s_cow_on;
++static int s_full_copy = -1;
++void render_pass_cow_ram(uint32_t phys) {
++    if (!s_cow_on) return;
++    const uint32_t page = phys >> RP_COW_PAGE_SHIFT;
++    if (page >= RP_COW_PAGES) return;
++    const uint32_t bit = 1u << (page & 31u);
++    if (s_cow_bits[page >> 5] & bit) return;
++    s_cow_bits[page >> 5] |= bit;
++    s_cow_list[s_cow_n++] = (uint16_t)page;
++    memcpy(s_ram_copy + ((size_t)page << RP_COW_PAGE_SHIFT),
++           memory_get_ram_ptr() + ((size_t)page << RP_COW_PAGE_SHIFT),
++           (size_t)1u << RP_COW_PAGE_SHIFT);
++}
+ static uint8_t *s_dma_copy;
+ static RenderPassCheckpoint s_ck;
+ static PsxCycleFreeze s_freeze;
  static jmp_buf s_abort_jmp;
  static volatile int s_abort_armed;
  static int s_nesting;
@@ -5006,7 +5238,44 @@ index 891f0d2c..4e0e3d10 100644
  
  static RenderPassStats s_stats;
  static int s_verify = -1;
-@@ -600,3 +603,64 @@ int psx_mod_render_pass(struct CPUState *cpu, const PSXModRenderPass *pass,
+@@ -402,7 +429,17 @@ static int checkpoint_save(const CPUState *cpu) {
+     if (!gpu_pass_checkpoint_save()) return 0;
+     s_ck.cpu = *cpu;
+     s_ck.ram_bytes = ram_bytes;
+-    memcpy(s_ram_copy, memory_get_ram_ptr(), ram_bytes);
++    if (s_full_copy < 0) { const char *v = getenv("PSX_PASS_FULL_COPY"); s_full_copy = v && v[0] == '1'; }
++    if (s_full_copy) {
++        memcpy(s_ram_copy, memory_get_ram_ptr(), ram_bytes);
++    } else {
++        for (uint32_t i = 0; i < s_cow_n; i++) {
++            const uint32_t page = s_cow_list[i];
++            s_cow_bits[page >> 5] &= ~(1u << (page & 31u));
++        }
++        s_cow_n = 0;
++        s_cow_on = 1;
++    }
+     memcpy(s_ck.spad, memory_get_scratchpad_ptr(), RP_SPAD_SIZE);
+     memcpy(s_ck.icache, g_psx_icache_tv, sizeof s_ck.icache);
+     s_ck.i_stat = i_stat;
+@@ -431,7 +468,16 @@ static void checkpoint_restore(CPUState *cpu) {
+     interrupts_set_cycles_since_vblank(s_ck.csv);
+     i_stat = s_ck.i_stat;
+     i_mask = s_ck.i_mask;
+-    memcpy(memory_get_ram_ptr(), s_ram_copy, s_ck.ram_bytes);
++    if (s_full_copy) {
++        memcpy(memory_get_ram_ptr(), s_ram_copy, s_ck.ram_bytes);
++    } else {
++        s_cow_on = 0;
++        for (uint32_t i = 0; i < s_cow_n; i++) {
++            const size_t off = (size_t)s_cow_list[i] << RP_COW_PAGE_SHIFT;
++            if (off < s_ck.ram_bytes)
++                memcpy(memory_get_ram_ptr() + off, s_ram_copy + off, (size_t)1u << RP_COW_PAGE_SHIFT);
++        }
++    }
+     memcpy(memory_get_scratchpad_ptr(), s_ck.spad, RP_SPAD_SIZE);
+     memcpy(g_psx_icache_tv, s_ck.icache, sizeof s_ck.icache);
+     *cpu = s_ck.cpu;
+@@ -600,3 +646,64 @@ int psx_mod_render_pass(struct CPUState *cpu, const PSXModRenderPass *pass,
      gl_renderer_pass_service_presents();
      return ok;
  }

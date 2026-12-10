@@ -22,7 +22,7 @@ a native 3D renderer for the tracks and a set of fixes on top.
 
 | | |
 |---|---|
-| Players | 2 (split screen), up to 4 online |
+| Players | up to 4 on one PC (split screen), up to 4 online |
 | Region | PAL (Europe) and NTSC (USA) |
 | Publisher | Disney Interactive |
 | Year | 2001 |
@@ -164,6 +164,15 @@ VSync on high-refresh monitors.
 
 Plus everything psxrecomp provides: high internal resolution, texture
 filtering, save states, controller rumble.
+
+**Three or four players on one PC** — on the main menu, with the cursor on
+*2 PLAYERS*, press **Up** / **Down** to pick 2, 3 or 4 players (arrows over
+and under the number). The screen splits into four quarters, each with its
+own camera, HUD, position marker and sounds; players 3 and 4 choose their
+character on the same select screen. Assign their controllers (a pad or
+the keyboard) in the launcher's controller settings. Each view only
+processes the scenery inside its own quarter, so four players keep 50 / 60
+fps (tested at 32:9 on an RTX 4070, the attic stairs included).
 
 **Online play (experimental)** — two to four players, one per PC, each with a
 full-screen view of their own kart (*Online play*, Fixes group, on by
