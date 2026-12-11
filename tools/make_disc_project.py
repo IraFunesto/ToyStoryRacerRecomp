@@ -478,7 +478,7 @@ def main():
 
     files = subprocess.run(['git', 'ls-files'], cwd=ROOT, capture_output=True, text=True, check=True).stdout.split('\n')
     skip_prefix = ('psxrecomp', 'recomp-ui', 'patches/', '.github/', 'docs/', 'tools/make_disc_project.py',
-                   'tools/map_', 'tools/sync_disc_project.py', 'versions/')
+                   'tools/map_', 'tools/sync_disc_project.py', 'versions/', 'pal60/')
     for f in files:
         if not f or f.startswith(skip_prefix): continue
         src = os.path.join(ROOT, f); dst = os.path.join(out, f)

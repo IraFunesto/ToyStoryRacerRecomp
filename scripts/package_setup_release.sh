@@ -100,6 +100,14 @@ for _probe in "${ROOT}"/disc/probes/*/; do
   python "${ROOT}/tools/make_disc_project.py" --disc "${_serial}" --exe "${_probe}${_exe}" \
     --probe "${_probe}" --out "${KIT_VERSIONS}/${_dir}" --kit > /dev/null
 done
+# PAL 60 Hz: the European projects with the American timing (pal60/)
+if [[ -d "${ROOT}/pal60/eu" ]]; then
+  python "${ROOT}/tools/make_pal60_kit.py" --kind eu --out "${KIT_VERSIONS}/PAL60" > /dev/null
+fi
+if [[ -d "${ROOT}/pal60/frde" && -d "${KIT_VERSIONS}/FrDe" ]]; then
+  python "${ROOT}/tools/make_pal60_kit.py" --kind frde --base "${KIT_VERSIONS}/FrDe" \
+    --out "${KIT_VERSIONS}/PAL60FrDe" > /dev/null
+fi
 
 cd "${ROOT}"
 _status=0

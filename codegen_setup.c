@@ -67,7 +67,12 @@ static const Version kVersions[] = {
     { "", "SLES-" "03398", VERSION_CONFIG("generated/SLES_033" ".98_dispatch.c") },
     { "versions/USA", "SLUS-" "01214", VERSION_CONFIG("generated/SLUS_012" ".14_dispatch.c") },
     { "versions/FrDe", "SLES-" "03397", VERSION_CONFIG("generated/SLES_033" ".97_dispatch.c") },
+    /* PAL 60 Hz: the same European discs, built only when asked for
+     * (TSR_SETUP_PAL60, set by plugins/tsr_versions.c) */
+    { "versions/PAL60", "SLES-" "03398", VERSION_CONFIG("generated/SLES_033" ".98_dispatch.c") },
+    { "versions/PAL60FrDe", "SLES-" "03397", VERSION_CONFIG("generated/SLES_033" ".97_dispatch.c") },
 };
+#define PAL60_FIRST 3
 #define NVERSIONS (int)(sizeof kVersions / sizeof kVersions[0])
 
 static int s_found;
@@ -156,9 +161,13 @@ static void find_install(void) {
         toml = read_text(probe);
     }
     if (!toml) return;
-    for (int v = 0; v < NVERSIONS; ++v) {
+    /* two versions share a disc: the one whose folder this is */
+    for (int v = 0, found = 0; v < NVERSIONS; ++v) {
         snprintf(probe, sizeof probe, "id = \"%s\"", kVersions[v].serial);
-        if (strstr(toml, probe)) { s_self = v; break; }
+        if (!strstr(toml, probe)) continue;
+        const size_t dn = strlen(dir), vm = strlen(kVersions[v].dir);
+        if (vm && dn > vm && dir[dn - vm - 1] == '/' && _stricmp(dir + dn - vm, kVersions[v].dir) == 0) { s_self = v; break; }
+        if (!vm && !found) { s_self = v; found = 1; }
     }
     free(toml);
     size_t n = strlen(dir), m = strlen(kVersions[s_self].dir);
@@ -207,7 +216,9 @@ static int disc_version(const char* path) {
     char want[32];
     snprintf(want, sizeof want, "%lld", size);
     const size_t wl = strlen(want);
-    for (int v = 0; v < NVERSIONS; ++v) {
+    const char* p60 = getenv("TSR_SETUP_PAL60");
+    const int pal60 = p60 && p60[0] == '1';
+    for (int v = pal60 ? PAL60_FIRST : 0; v < (pal60 ? NVERSIONS : PAL60_FIRST); ++v) {
         char toml_path[PATH_CAP + 16], root[PATH_CAP];
         version_root(v, root);
         snprintf(toml_path, sizeof toml_path, "%s/game.toml", root);
@@ -334,16 +345,16 @@ static void adopt_settings(void) {
     snprintf(state_path, sizeof state_path, "%s/mods/state.toml", to);
     char* state = read_text(state_path);
     if (!state) return;
-    const int ntsc = strcmp(kVersions[s_self].serial, "SLUS-" "01214") == 0;
-    char* at = strstr(state, ntsc ? "standard = \"pal\"" : "standard = \"ntsc\"");
-    if (at) {
-        /* same length: "pal" + a space for "ntsc" and back */
-        const char* repl = ntsc ? "standard = \"ntsc\"" : "standard = \"pal\" ";
-        size_t len = strlen(ntsc ? "standard = \"pal\"" : "standard = \"ntsc\"");
-        size_t total = strlen(state) + 2;
+    /* this version's own standard in place of the other's */
+    const char* own = strcmp(kVersions[s_self].serial, "SLUS-" "01214") == 0 ? "ntsc"
+                    : s_self >= PAL60_FIRST ? "pal60" : "pal";
+    char* at = strstr(state, "standard = \"");
+    char* q = at ? strchr(at + 12, '"') : NULL;
+    if (at && q) {
+        size_t total = strlen(state) + 16;
         char* out = (char*)malloc(total);
         if (out) {
-            snprintf(out, total, "%.*s%s%s", (int)(at - state), state, repl, at + len);
+            snprintf(out, total, "%.*sstandard = \"%s%s", (int)(at - state), state, own, q);
             tss_write(state_path, out);
             free(out);
         }

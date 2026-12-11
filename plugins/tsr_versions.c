@@ -17,8 +17,10 @@
  * builds the ones whose disc the player has (codegen_setup.c); each is a
  * complete game with this plugin.
  *
- *   Version (PAL 50 Hz / NTSC 60 Hz): Play starts the built game of that
- *   standard -- the American program for NTSC, a European one for PAL --
+ *   Version (PAL 50 Hz / NTSC 60 Hz / PAL 60 Hz): Play starts the built game
+ *   of that standard -- the American program for NTSC, a European one for
+ *   PAL, a European one converted to the American timing for PAL 60 Hz
+ *   (versions/PAL60, versions/PAL60FrDe: the same disc as its PAL twin) --
  *   with this game's launcher settings, mod options and memory cards, and
  *   this one quits. The quick start's language works in every program.
  *
@@ -36,13 +38,18 @@
 typedef struct {
     const char* dir;      /* from the install root */
     const char* serial;
-    int ntsc;
+    int standard;         /* STD_PAL, STD_NTSC, STD_PAL60 */
 } Version;
+
+enum { STD_PAL, STD_NTSC, STD_PAL60 };
+static const char* const STD_NAME[] = { "pal", "ntsc", "pal60" };
 
 static const Version VERSIONS[] = {
     { "",               "SLES-" "03398", 0 },   /* split: make_disc_project.py renames the serial */
     { "versions/FrDe",  "SLES-" "03397", 0 },
     { "versions/USA",   "SLUS-" "01214", 1 },
+    { "versions/PAL60",     "SLES-" "03398", 2 },
+    { "versions/PAL60FrDe", "SLES-" "03397", 2 },
 };
 #define NVERSIONS (int)(sizeof VERSIONS / sizeof VERSIONS[0])
 
@@ -107,10 +114,16 @@ static void find_install(void) {
         toml = read_text(game, NULL);
     }
     if (!toml) return;
+    /* the disc's versions: the one whose folder holds this project, else the
+     * one at the root (two versions can share a disc: PAL and PAL 60 Hz) */
     int self = -1;
-    for (int v = 0; v < NVERSIONS && self < 0; ++v) {
+    const size_t en = strlen(exe);
+    for (int v = 0; v < NVERSIONS; ++v) {
         snprintf(probe, sizeof probe, "id = \"%s\"", VERSIONS[v].serial);
-        if (strstr(toml, probe)) self = v;
+        if (!strstr(toml, probe)) continue;
+        const size_t m = strlen(VERSIONS[v].dir);
+        if (m && en > m && exe[en - m - 1] == '/' && _stricmp(exe + en - m, VERSIONS[v].dir) == 0) { self = v; break; }
+        if (!m && self < 0) self = v;
     }
     free(toml);
     if (self < 0) return;
@@ -311,15 +324,25 @@ static void versions_activate(void) {
     }
     if (!psx_mod_option_value("toystoryracer.widescreen", "version", "standard", want, sizeof want))
         return;
-    const int ntsc = strcmp(want, "ntsc") == 0;
-    if (VERSIONS[s_self].ntsc == ntsc) return;
+    int std = STD_PAL;
+    for (int s = 0; s < 3; ++s) if (!strcmp(want, STD_NAME[s])) std = s;
+    if (VERSIONS[s_self].standard == std) return;
     char exe[PATH_CAP], self_exe[PATH_CAP];
     int target = -1;
+    /* the same disc first (PAL <-> PAL 60 Hz of one European disc) */
     for (int v = 0; v < NVERSIONS && target < 0; ++v)
-        if (VERSIONS[v].ntsc == ntsc && version_exe(v, exe)) target = v;
+        if (VERSIONS[v].standard == std && !strcmp(VERSIONS[v].serial, VERSIONS[s_self].serial) && version_exe(v, exe))
+            target = v;
+    for (int v = 0; v < NVERSIONS && target < 0; ++v)
+        if (VERSIONS[v].standard == std && version_exe(v, exe)) target = v;
     if (target < 0) {
-        fprintf(stdout, "TSR VERSIONS: no %s version built (its disc is not set up)\n", ntsc ? "NTSC" : "PAL");
-        open_setup(ntsc ? "NTSC needs the USA disc" : "PAL needs a European disc");
+        static const char* const NAME[] = { "PAL", "NTSC", "PAL 60 Hz" };
+        fprintf(stdout, "TSR VERSIONS: no %s version built (its disc is not set up)\n", NAME[std]);
+#if defined(_WIN32)
+        /* PAL 60 Hz: the setup builds the European disc's PAL 60 Hz project */
+        SetEnvironmentVariableA("TSR_SETUP_PAL60", std == STD_PAL60 ? "1" : NULL);
+#endif
+        open_setup(std == STD_NTSC ? "NTSC needs the USA disc" : "PAL needs a European disc");
         return;
     }
 #if defined(_WIN32)
@@ -399,10 +422,11 @@ static void set_disc_pick(const char* dir, const char* path) {
     free(settings);
 }
 
-/* a game's mod options: the Version feature's standard forced to ntsc/pal
- * (the options copied from another version would switch straight back) */
-static void set_standard(const char* state_path, int ntsc) {
-    const char* want = ntsc ? "standard = \"ntsc\"" : "standard = \"pal\"";
+/* a game's mod options: the Version feature's standard forced to that
+ * version's (the options copied from another version would switch straight back) */
+static void set_standard(const char* state_path, int standard) {
+    char want[32];
+    snprintf(want, sizeof want, "standard = \"%s\"", STD_NAME[standard]);
     char* state = read_text(state_path, NULL);
     if (!state) state = strdup("format_version = 2\n");
     if (!state) return;
@@ -452,6 +476,13 @@ static int disc_foreign(const char* serial, const char* disc_path) {
     find_install();
     if (s_self < 0) return 0;
     int target = -1;
+    if (!strcmp(serial, VERSIONS[s_self].serial)) return 0;   /* this game's own disc */
+    /* the disc's version of this game's standard (PAL 60 Hz stays 60 Hz), else its first */
+    char built[PATH_CAP];
+    for (int v = 0; v < NVERSIONS && target < 0; ++v)
+        if (!strcmp(serial, VERSIONS[v].serial) && VERSIONS[v].standard == VERSIONS[s_self].standard &&
+            version_exe(v, built))
+            target = v;
     for (int v = 0; v < NVERSIONS && target < 0; ++v)
         if (!strcmp(serial, VERSIONS[v].serial)) target = v;
     if (target < 0 || target == s_self) return 0;
@@ -481,7 +512,7 @@ static int disc_foreign(const char* serial, const char* disc_path) {
     version_root(target, to_root);
     tss_sync_settings(from_dir, to_dir);
     join(state, to_dir, "mods/state.toml");
-    set_standard(state, VERSIONS[target].ntsc);
+    set_standard(state, VERSIONS[target].standard);
     set_disc_pick(to_dir, disc_path);
     join(choice, s_root, "tsr_version.txt");
     write_text(choice, VERSIONS[target].dir[0] ? VERSIONS[target].dir : ".");

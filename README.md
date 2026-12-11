@@ -49,7 +49,8 @@ select (European Es, It, Nl, American, or European Fr, De) and builds that
 version; every further disc you set up adds its version:
 - *Version* (Display group, at the top): **PAL 50 Hz** plays a European
   program, **NTSC 60 Hz** the American one, with races at 60 frames per
-  second. Play starts the chosen version with the same launcher settings,
+  second, **PAL 60 Hz** the European program with the American timing (60
+  Hz from a European disc, at the American speed). Play starts the chosen version with the same launcher settings,
   mod options and memory cards; if its disc is not set up yet, the disc
   setup opens instead.
 - *Set up another disc*: at the next Play the disc setup opens, to add
