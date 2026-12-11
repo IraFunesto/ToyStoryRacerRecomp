@@ -51,12 +51,22 @@ static void pal60_vblank(void) {
     if (s_done) return;
     /* the program is in RAM: the SetVideoMode call is there */
     if (psx_mod_read_word(0x8005D794u) != 0x0C02375Du) return;
+    /* the code arrives before the data (a few vblanks later): wait until
+     * every word holds its PAL or its 60 Hz value, then write them all */
+    for (unsigned i = 0; i < sizeof k_data / sizeof k_data[0]; i++) {
+        const uint32_t v = psx_mod_read_word(k_data[i].addr);
+        if (v != k_data[i].pal && v != k_data[i].ntsc) return;
+    }
     for (unsigned i = 0; i < sizeof k_data / sizeof k_data[0]; i++)
         if (psx_mod_read_word(k_data[i].addr) == k_data[i].pal)
             psx_mod_write_word(k_data[i].addr, k_data[i].ntsc);
     s_done = 1;
 }
 
+/* the race bar's two-player base line (the pal60 patch of its addiu: 120) */
+extern int32_t g_tsr_rope_base2;
+
 PSX_MOD_CONSTRUCTOR(psx_register_tsr_pal60_plugin) {
+    g_tsr_rope_base2 = 120;
     (void)psx_mod_register_vblank_plugin("toystoryracer.pal60", pal60_vblank);
 }

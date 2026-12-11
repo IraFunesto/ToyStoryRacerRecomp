@@ -1456,6 +1456,24 @@ index e102b03a..a30add2e 100644
              }
          } else {
              state->hit_limit = 1;
+diff --git a/runtime/src/freeze_heartbeat.c b/runtime/src/freeze_heartbeat.c
+index faac7761..904fbcec 100644
+--- a/runtime/src/freeze_heartbeat.c
++++ b/runtime/src/freeze_heartbeat.c
+@@ -824,6 +824,13 @@ static void heartbeat_write(void) {
+          * activity inside the window rules the spin classification out. */
+     }
+ 
++#ifdef PSX_NO_DEBUG_TOOLS
++    /* Player builds: a full dump only when the game has stopped (kinds 1-2).
++     * Slow frames (3) and a pinned guest loop while frames advance (5) are
++     * also what a game idling on a menu or a load looks like: one file per
++     * launch in the player's folder, nothing to act on there. */
++    if (wedge_kind == 3 || wedge_kind == 5) wedge_kind = 0;
++#endif
+     if (!s_wedge_classification_paused &&
+         freeze_dump_policy_observe(&s_dump_policy, wedge_kind,
+                                    g_psx_fatal_reason != NULL)) {
 diff --git a/runtime/src/gpu.c b/runtime/src/gpu.c
 index b2857352..7861c76b 100644
 --- a/runtime/src/gpu.c

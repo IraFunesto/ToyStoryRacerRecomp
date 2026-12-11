@@ -1054,6 +1054,7 @@ static void back_to_menu(void) {
 
 /* The online menu's buttons; returns 1 when this PC's buttons are the menu's
  * (the game sees none, only what the menu presses itself). */
+static int s_menu_move_snd;   /* the players' number changed: the menu's move sound, next text drawn */
 static int ui_pads(PSXModPad pads[2]) {
     s_ui_frame++;
     const uint16_t now = pads[0].buttons;
@@ -1072,8 +1073,8 @@ static int ui_pads(PSXModPad pads[2]) {
     case UI_IDLE:
         block = 0;
         if (main_menu_shown() && status != TSR_ONLINE_PLAYING && status != TSR_ONLINE_STARTING) {
-            if ((pressed & BTN_UP) && s_local_n < 4) s_local_n++;
-            if ((pressed & BTN_DOWN) && s_local_n > 2) s_local_n--;
+            if ((pressed & BTN_UP) && s_local_n < 4) { s_local_n++; s_menu_move_snd = 1; }
+            if ((pressed & BTN_DOWN) && s_local_n > 2) { s_local_n--; s_menu_move_snd = 1; }
             pads[0].buttons |= (uint16_t)(BTN_UP | BTN_DOWN);   /* the menu's own: not the game's */
         }
         if ((pressed & BTN_SELECT) && main_menu_shown() &&
@@ -2874,8 +2875,19 @@ static void sketch_hook(struct CPUState* cpu, uint32_t address) {
     s_sketch_start = psx_mod_read_word(SKETCH_PRIM);
 }
 
+static uint32_t xp_guest_call(struct CPUState* cpu, uint32_t fn, uint32_t ra,
+                              uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3);
+#define XP_ONCE_FN    0x80063D10u
+
 static void online_text_hook(struct CPUState* cpu, uint32_t address) {
     (void)address;
+    if (s_menu_move_snd) {   /* the select's move sound (25, volume 64), as the game's menus */
+        s_menu_move_snd = 0;
+        uint32_t keep[32]; memcpy(keep, cpu->gpr, sizeof keep);
+        const uint32_t pc = cpu->pc;
+        (void)xp_guest_call(cpu, XP_ONCE_FN, cpu->gpr[31], 25u, 5120u, 64u, 64u);
+        memcpy(cpu->gpr, keep, sizeof keep); cpu->pc = pc;
+    }
     if (online_text_entry(cpu)) psx_mod_finish_function();
 }
 
@@ -4161,6 +4173,23 @@ static void xp_charsel_hook(struct CPUState* cpu, uint32_t address) {
             if ((uint16_t)a != psx_mod_read_half(XP_ANIM + 2u * (uint32_t)i))
                 psx_mod_write_half(XP_ANIM + 2u * (uint32_t)i, (uint16_t)a);
         }
+        {   /* the select's sounds, as players 1-2's (0x8006E63C / 0x8006F9BC:
+             * 0x80063D10(sound, 5120, volume, volume)): a move (25), a confirm
+             * (33), a confirm taken back (40), a refused confirm (2) */
+            const int was_pick = (int)psx_mod_read_byte(XP_PICK + (uint32_t)i) - 1;
+            const int was_ready = psx_mod_read_byte(XP_READY + (uint32_t)i) != 0;
+            int snd = -1, vol = 96;
+            if (ready && !was_ready) { snd = 33; vol = 160; }
+            else if (!ready && was_ready) snd = 40;
+            else if (!ready && (press & BTN_CROSS) && pick >= 0) snd = 2;
+            else if (pick != was_pick && was_pick >= 0) { snd = 25; vol = 64; }
+            if (snd >= 0) {
+                uint32_t keep[32]; memcpy(keep, cpu->gpr, sizeof keep);
+                const uint32_t pc = cpu->pc;
+                (void)xp_guest_call(cpu, XP_ONCE_FN, cpu->gpr[31], (uint32_t)snd, 5120u, (uint32_t)vol, (uint32_t)vol);
+                memcpy(cpu->gpr, keep, sizeof keep); cpu->pc = pc;
+            }
+        }
         if ((uint8_t)ready != psx_mod_read_byte(XP_READY + (uint32_t)i))
             psx_mod_write_byte(XP_READY + (uint32_t)i, (uint8_t)ready);
         if ((uint8_t)(pick + 1) != psx_mod_read_byte(XP_PICK + (uint32_t)i))
@@ -4339,7 +4368,6 @@ static int xp_charsel_pass(struct CPUState* cpu, void* user) {
 #define XP_SOUND_FN   0x80073BC0u
 #define XP_SQRT_FN    0x80088C98u
 #define XP_LOOP_FN    0x80063FACu
-#define XP_ONCE_FN    0x80063D10u
 #define XP_CAM_POS    0x800C2F64u   /* camera + 0x44: x, y, z */
 
 static uint32_t xp_guest_call(struct CPUState* cpu, uint32_t fn, uint32_t ra,

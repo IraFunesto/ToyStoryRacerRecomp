@@ -134,9 +134,12 @@ static int hud_active(void) {
 static int32_t s_hud_shift, s_hud_dx;
 static int32_t scale_round(int32_t v);
 #define HUD_SLIDE_X 0x800A9B78u   /* halfword: the bar sliding in from the right at the start (512 -> 0) */
+/* the two-player base as the program runs it, when a recompiler patch
+ * changed it (PAL 60 Hz: 128 -> 120; the RAM still holds the disc's word) */
+int32_t g_tsr_rope_base2;
 static int32_t hud_base_y(void) {
     const int split = psx_mod_read_byte(SPLIT_SCREEN) != 0u;
-    const int32_t one = (int16_t)psx_mod_read_half(HUD_ROPE_BASE), two = (int16_t)psx_mod_read_half(HUD_ROPE_BASE2);
+    const int32_t one = (int16_t)psx_mod_read_half(HUD_ROPE_BASE), two = g_tsr_rope_base2 ? g_tsr_rope_base2 : (int16_t)psx_mod_read_half(HUD_ROPE_BASE2);
     s_hud_shift = split && tsr_online_local_view() >= 0 ? one - two : 0;
     int dx = 0, dy = 0, from_left = 0;
     if (tsr_quad_bar_offset(&dx, &dy, &from_left)) s_hud_shift += dy;
