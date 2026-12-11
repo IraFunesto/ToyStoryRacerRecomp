@@ -61,9 +61,8 @@ VARIANTS = {
     'SLES-03397': {
         'exe': 'SLES_033.97', 'title': 'Disney-Pixar Toy Story Racer (Europe) (Fr,De) Recompiled',
         'region': 'Europe', 'suffix': 'FrDe', 'ntsc': False, 'text_tables': False,
-        'voices_note': "this disc has French and German voices. English voices come from the American disc, Italian, "
-                       "Spanish (in part) and Dutch from the European Es, It, Nl disc, when they are installed too "
-                       "(otherwise English voices if there, else the disc's own).",
+        'voices_note': "French and German from this disc, English from the American one, Italian, Spanish (in part) "
+                       "and Dutch from the European Es, It, Nl one (otherwise English, else the disc's own).",
         # the "2 PLAYERS" row; the characters' names (six pointers each)
         'fixed': {0x8009DF18: 0x8009DE44, 0x8009D1B0: 0x8009D0DC}, 'no_twin': set(),
     },
@@ -243,11 +242,17 @@ def program_gp(data):
 
 def fix_toml_patches(text, mapper, us_data, report):
     """[[recompiler.patch]]: expected/replacement re-based on the US word"""
+    patched = {int(m.group(1), 16): int(m.group(2), 16) for m in re.finditer(
+        r'address\s*=\s*"0x([0-9A-Fa-f]+)"\s*\nexpected\s*=\s*"0x[0-9A-Fa-f]+"\s*\nreplacement\s*=\s*"0x([0-9A-Fa-f]+)"', text)}
     def sub(m):
         a, E, R = int(m.group(1), 16), int(m.group(2), 16), int(m.group(3), 16)
         Uw = word_at(us_data, a)
         nr, how = adapt_word(E, Uw, R, mapper)
-        if nr is not None and 0x20 <= (R >> 26) <= 0x2E and ((R >> 21) & 31) == 28 and (how is None or how == 'replacement kept'):
+        rs_ = (R >> 21) & 31
+        # a base set by an earlier patch to `addu rs, rs, gp` (gp + index): gp-relative too
+        gp_based = rs_ == 28 or any(patched.get(a - 4 * k) == ((rs_ << 21) | (28 << 16) | (rs_ << 11) | 0x21)
+                                    for k in range(1, 5))
+        if nr is not None and 0x20 <= (R >> 26) <= 0x2E and gp_based and (how is None or how == 'replacement kept'):
             # a new load/store relative to gp: the programs' gp and their
             # variables' gp offsets differ, so the EU address is mapped and
             # made relative to this program's gp
@@ -310,10 +315,7 @@ def fix_manifest(text, mapper, us_data, report, v, serial):
         i = text.index(a)
         j = text.index('default = "pal"', i)
         text = text[:j] + 'default = "ntsc"' + text[j + len('default = "pal"'):]
-        # NTSC: the game draws 30 frames per second, the option doubles it to 60
-        for eu, us in (('50 fps', '60 fps'), ('25 fps', '30 fps'), ('draws 25 frames per second', 'draws 30 frames per second'),
-                       ('falls back to 25 ', 'falls back to 30 '), ('menus stay at 25.', 'menus stay at 30.')):
-            text = text.replace(eu, us)
+        # (the texts name both rates: "50 fps (60 in the American version)")
     text = rewrite_text(text, mapper, 'manifest', report)
     # main_exe patches: re-based on the US bytes at the mapped address
     def sub(m):
@@ -337,15 +339,15 @@ def fix_manifest(text, mapper, us_data, report, v, serial):
     return text
 
 
-EU_VOICES_NOTE = ("this disc has Italian, Spanish (in part) and Dutch voices. English voices come from the American disc, "
-                  "French and German from the European Fr, De disc, when they are installed too (otherwise English voices "
-                  "if there, else Italian).")
+EU_VOICES_NOTE = ("Italian, Spanish (in part) and Dutch from this disc, English from the American one, French and German "
+                  "from the European Fr, De one (otherwise English, else Italian).")
 
 US_LANGUAGE_OPTION = """[[option]]
 feature = "quick-start"
 id = "language"
+ui_language = true
 label = "Language"
-description = "The language of texts and voices. The game's program carries the texts in six languages. The voices come from the discs installed: English (this disc), Italian, Spanish (in part) and Dutch (the European Es, It, Nl disc), French and German (the European Fr, De disc); without them, English."
+description = "The language of texts and voices, and of the launcher. The voices come from the discs installed: English from this disc, Italian, Spanish (in part) and Dutch from the European Es, It, Nl one, French and German from the European Fr, De one; without them, English."
 group = "Fixes"
 type = "choice"
 default = "en"
@@ -513,6 +515,10 @@ def main():
                 'ToyStoryRacerRecomp"', 'ToyStoryRacerRecomp%s"' % v['suffix'])
         if crlf: text = text.replace('\n', '\r\n')
         open(dst, 'wb').write(text.encode('utf-8'))
+        if f.endswith('manifest.toml') and 'toystoryracer.widescreen' in f:
+            # the texts changed for this version: their translations again
+            subprocess.run([sys.executable, os.path.join(ROOT, 'tools', 'apply_manifest_i18n.py'), dst],
+                           check=True, stdout=subprocess.DEVNULL)
 
     # the framework: links to this project's patched checkouts
     for d in ('psxrecomp', 'recomp-ui'):

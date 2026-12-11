@@ -1,0 +1,166 @@
+diff --git a/src/common/backends/imgui/launcher_imgui.cpp b/src/common/backends/imgui/launcher_imgui.cpp
+index 2302dfd..e98a830 100644
+--- a/src/common/backends/imgui/launcher_imgui.cpp
++++ b/src/common/backends/imgui/launcher_imgui.cpp
+@@ -44,6 +44,7 @@
+ #endif
+ #include "imgui_impl_opengl3.h"
+ 
++#include <map>
+ #include <atomic>
+ #if defined(_MSC_VER)
+   #include <intrin.h>
+@@ -6484,6 +6485,8 @@ static bool mod_commit_launch(LauncherModel* m);
+ static void draw_mod_feature_option(LauncherModel* m,
+                                     const RecompLauncherCModFeature& feature,
+                                     const RecompLauncherCModOption& option);
++/* where a choice option's control starts: after the feature's widest label */
++static float g_mod_option_control_x = 0.0f;
+ 
+ /* Netplay commits through the provider's commit_netplay hook: it applies the
+  * HOST's lobby mod plan (match_caps.mods) on every peer without touching the
+@@ -11018,7 +11021,7 @@ static void draw_mod_feature_option(LauncherModel* m,
+         }
+     } else if (option.type == RECOMP_MOD_OPTION_CHOICE) {
+         ImGui::TextUnformatted(option.label);
+-        ImGui::SameLine(px(260));
++        ImGui::SameLine(g_mod_option_control_x > 0.0f ? g_mod_option_control_x : px(260));
+         ImGui::SetNextItemWidth(px(230));
+         char preview[128];
+         std::snprintf(preview, sizeof(preview), "%s", option.value);
+@@ -11299,8 +11302,22 @@ static void draw_mod_features(LauncherModel* m, const LauncherTheme& th) {
+         if (!mod_feature_text_matches(m->mod_search, item.feature)) continue;
+         visible_features.push_back(item);
+     }
++    /* groups in the order the provider lists them (its first feature), so a
++     * game's main group stays on top whatever the language; inside a group,
++     * by name */
++    std::map<std::string, int> group_rank;
++    for (const auto& item : visible_features) {
++        auto it = group_rank.find(item.feature.group);
++        if (it == group_rank.end() || item.index < it->second)
++            group_rank[item.feature.group] = item.index;
++    }
+     std::stable_sort(visible_features.begin(), visible_features.end(),
+-                     mod_feature_less);
++                     [&](const ModFeatureListItem& a, const ModFeatureListItem& b) {
++                         const int ra = group_rank[a.feature.group];
++                         const int rb = group_rank[b.feature.group];
++                         if (ra != rb) return ra < rb;
++                         return mod_feature_less(a, b);
++                     });
+     /* The selection starts at index 0 and is an index into the whole catalog,
+      * hidden features included, so it can land on one the player must never
+      * see. Move it to the first row the list actually shows. */
+@@ -11583,6 +11600,20 @@ static void draw_mod_features(LauncherModel* m, const LauncherTheme& th) {
+                 ImGui::Separator();
+             }
+             std::string last_group;
++            {   /* the controls line up after the widest label, never over it */
++                float widest = 0.0f;
++                for (int index = 0; index < feature.option_count; ++index) {
++                    RecompLauncherCModOption option{};
++                    if (!mods->feature_option_get(mods->ctx, feature.package_id,
++                                                  feature.id, index, &option) ||
++                        option.type != RECOMP_MOD_OPTION_CHOICE)
++                        continue;
++                    const float w = ImGui::CalcTextSize(option.label).x;
++                    if (w > widest) widest = w;
++                }
++                const float x = ImGui::GetCursorPosX() + widest + px(24);
++                g_mod_option_control_x = x > px(260) ? x : px(260);
++            }
+             for (int index = 0; index < feature.option_count; ++index) {
+                 RecompLauncherCModOption option{};
+                 if (!mods->feature_option_get(
+@@ -11651,6 +11682,58 @@ static void draw_rom_patch(LauncherModel* m, const LauncherTheme& th) {
+     ImGui::EndChild();
+ }
+ 
++/* The game's language on the main page: the mod option that also sets the
++ * launcher's language (launcher_i18n_language_option). Picking a language
++ * turns its feature on, so the game uses it too. */
++static void draw_language_picker(LauncherModel* m, float width) {
++    const auto* mods = m ? m->mods : nullptr;
++    char pkg[RECOMP_LAUNCHER_MOD_ID_MAX], feat[RECOMP_LAUNCHER_MOD_ID_MAX],
++         opt[RECOMP_LAUNCHER_MOD_ID_MAX];
++    if (!mods || !mods->feature_option_get || !mods->feature_choice_get ||
++        !mods->feature_set_option ||
++        !launcher_i18n_language_option(pkg, feat, opt, RECOMP_LAUNCHER_MOD_ID_MAX))
++        return;
++    RecompLauncherCModOption option{};
++    bool found = false;
++    for (int i = 0; i < 64 && !found; ++i) {
++        if (!mods->feature_option_get(mods->ctx, pkg, feat, i, &option)) break;
++        found = std::strcmp(option.id, opt) == 0;
++    }
++    if (!found) return;
++    char preview[128];
++    std::snprintf(preview, sizeof(preview), "%s", option.value);
++    for (int i = 0; i < option.choice_count; ++i) {
++        RecompLauncherCModChoice c{};
++        if (mods->feature_choice_get(mods->ctx, pkg, feat, opt, i, &c) &&
++            std::strcmp(c.value, option.value) == 0) {
++            std::snprintf(preview, sizeof(preview), "%s: %s", ui_text("Language"), c.label);
++            break;
++        }
++    }
++    const float pad_y = (px(34.0f) - ImGui::GetFontSize()) * 0.5f;
++    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,
++                        ImVec2(ImGui::GetStyle().FramePadding.x, pad_y));
++    ImGui::SetNextItemWidth(width);
++    if (ImGui::BeginCombo("##ui_language", preview)) {
++        for (int i = 0; i < option.choice_count; ++i) {
++            RecompLauncherCModChoice c{};
++            if (!mods->feature_choice_get(mods->ctx, pkg, feat, opt, i, &c)) continue;
++            const bool selected = std::strcmp(c.value, option.value) == 0;
++            if (ImGui::Selectable(c.label, selected) && !selected) {
++                if (std::strcmp(c.value, "ask") != 0 && mods->feature_enable)
++                    mods->feature_enable(mods->ctx, pkg, feat, 1);
++                if (!mods->feature_set_option(mods->ctx, pkg, feat, opt, c.value))
++                    mod_note_error(m);
++            }
++            if (selected) ImGui::SetItemDefaultFocus();
++        }
++        ImGui::EndCombo();
++    }
++    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
++        ImGui::SetTooltip("%s", ui_text("Language"));
++    ImGui::PopStyleVar();
++}
++
+ void draw_mods(LauncherModel* m, const LauncherTheme& th) {
+     const auto* mods = m ? m->mods : nullptr;
+     if (!m || (!mods && !m->rom_patch_supported)) return;
+@@ -13295,6 +13378,9 @@ void draw_ui(LauncherModel* m, const LauncherTheme& th, int logical_w, int logic
+                               ((m->credits_text && m->credits_text[0]) ? 1 : 0);
+             const float w = px(110.0f);
+             const float total = w * count + gap * (count - 1);
++            const float lang_w = px(210.0f);
++            ImGui::SetCursorPos(ImVec2(right - total - gap - lang_w, y));
++            draw_language_picker(m, lang_w);
+             ImGui::SetCursorPos(ImVec2(right - total, y));
+             if (ImGui::Button(ui_text("Settings"), ImVec2(w, px(34))))
+                 launcher_model_set_view(m, LNG_VIEW_SETTINGS);
+diff --git a/src/common/launcher_i18n.cpp b/src/common/launcher_i18n.cpp
+index c3b13dd..70d267b 100644
+--- a/src/common/launcher_i18n.cpp
++++ b/src/common/launcher_i18n.cpp
+@@ -233,3 +233,5 @@ const char* launcher_i18n_text(const char* english) {
+     }
+     return english ? english : "";
+ }
++
++int launcher_i18n_language_option(char*, char*, char*, int) { return 0; }
+diff --git a/src/common/launcher_i18n.h b/src/common/launcher_i18n.h
+index 4f8c2f1..f9bdebd 100644
+--- a/src/common/launcher_i18n.h
++++ b/src/common/launcher_i18n.h
+@@ -2,3 +2,7 @@
+ 
+ const char* launcher_i18n_language(void);
+ const char* launcher_i18n_text(const char* english);
++/* The mod option that sets the launcher's language (a choice of language
++ * codes), for a language picker on the main page: 1 and its ids, else 0. */
++int launcher_i18n_language_option(char* package_id, char* feature_id,
++                                  char* option_id, int capacity);

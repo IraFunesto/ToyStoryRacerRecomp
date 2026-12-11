@@ -1,0 +1,238 @@
+# Launcher texts: English | Italiano | Français | Deutsch | Español | Nederlands
+# One line per text, fields separated by " | ". "\n" is a line break. Text after
+# "##" is an ImGui id: keep it as it is. tools/gen_launcher_i18n.py turns this
+# into launcher/launcher_i18n_table.inc.
+(disconnected) | (disconnesso) | (déconnecté) | (getrennt) | (desconectado) | (niet verbonden)
+(no gamepad connected) | (nessun gamepad connesso) | (aucune manette connectée) | (kein Gamepad verbunden) | (ningún mando conectado) | (geen gamepad verbonden)
+(optional) | (facoltativo) | (facultatif) | (optional) | (opcional) | (optioneel)
+(system default) | (predefinito di sistema) | (par défaut du système) | (Systemstandard) | (predeterminado del sistema) | (systeemstandaard)
+(unbound) | (non assegnato) | (non attribué) | (nicht belegt) | (sin asignar) | (niet toegewezen)
+16:9 (Widescreen) | 16:9 (panoramico) | 16:9 (écran large) | 16:9 (Breitbild) | 16:9 (panorámico) | 16:9 (breedbeeld)
+16:9 fixed | 16:9 fisso | 16:9 fixe | 16:9 fest | 16:9 fijo | 16:9 vast
+21:9 (Ultrawide) | 21:9 (ultrawide) | 21:9 (ultra-large) | 21:9 (Ultrawide) | 21:9 (ultrapanorámico) | 21:9 (ultrabreed)
+3D CAMERA | CAMERA 3D | CAMÉRA 3D | 3D-KAMERA | CÁMARA 3D | 3D-CAMERA
+3D camera controls | Controlli camera 3D | Commandes de la caméra 3D | 3D-Kamerasteuerung | Controles de cámara 3D | 3D-camerabediening
+4:3 (Native) | 4:3 (originale) | 4:3 (natif) | 4:3 (nativ) | 4:3 (nativo) | 4:3 (origineel)
+< Back | < Indietro | < Retour | < Zurück | < Atrás | < Terug
+A work-in-progress instrument rather than a player feature. Released builds do not include it -- you are seeing it because this is a local build. | Uno strumento in lavorazione più che una funzione per i giocatori. Le versioni pubblicate non lo includono: lo vedi perché questa è una build locale. | Un outil en cours de développement plutôt qu'une fonction pour les joueurs. Les versions publiées ne l'incluent pas : vous le voyez parce qu'il s'agit d'une build locale. | Ein Werkzeug in Arbeit statt einer Spielerfunktion. Veröffentlichte Versionen enthalten es nicht -- du siehst es, weil dies ein lokaler Build ist. | Una herramienta en desarrollo más que una función para jugadores. Las versiones publicadas no la incluyen: la ves porque esta es una compilación local. | Een werk-in-uitvoering-hulpmiddel in plaats van een spelersfunctie. Uitgebrachte versies bevatten het niet -- je ziet het omdat dit een lokale build is.
+ASSIST TOOLS / CHEATS | STRUMENTI / TRUCCHI | OUTILS / TRICHES | HILFSMITTEL / CHEATS | HERRAMIENTAS / TRUCOS | HULPMIDDELEN / CHEATS
+AUDIO | AUDIO | AUDIO | AUDIO | AUDIO | AUDIO
+Actions##np_footer | Azioni##np_footer | Actions##np_footer | Aktionen##np_footer | Acciones##np_footer | Acties##np_footer
+Adaptive | Adattivo | Adaptatif | Adaptiv | Adaptativo | Adaptief
+Affine background smoothing | Ammorbidimento sfondi affini | Lissage des fonds affines | Glättung affiner Hintergründe | Suavizado de fondos afines | Affiene achtergrondverzachting
+Antialiasing | Antialiasing | Anticrénelage | Kantenglättung | Antialiasing | Anti-aliasing
+Assist Tools | Strumenti | Outils | Hilfsmittel | Herramientas | Hulpmiddelen
+Automatch | Partita rapida | Partie rapide | Schnelles Spiel | Partida rápida | Snel spel
+BIOS | BIOS | BIOS | BIOS | BIOS | BIOS
+Battery save | Salvataggio a batteria | Sauvegarde sur pile | Batteriespeicher | Guardado en batería | Batterijopslag
+Bicubic | Bicubico | Bicubique | Bikubisch | Bicúbico | Bicubisch
+Bilinear | Bilineare | Bilinéaire | Bilinear | Bilineal | Bilineair
+Borderless | Senza bordi | Sans bordure | Randlos | Sin bordes | Randloos
+Browse | Sfoglia | Parcourir | Durchsuchen | Examinar | Bladeren
+Browse For | Sfoglia | Parcourir | Durchsuchen | Examinar | Bladeren
+Browse save... | Sfoglia salvataggio... | Parcourir la sauvegarde... | Spielstand suchen... | Buscar partida guardada... | Opslag zoeken...
+Browse... | Sfoglia... | Parcourir... | Durchsuchen... | Examinar... | Bladeren...
+CONTROLLER | CONTROLLER | MANETTE | CONTROLLER | MANDO | CONTROLLER
+CONTROLLER - PLAYER | CONTROLLER - GIOCATORE | MANETTE - JOUEUR | CONTROLLER - SPIELER | MANDO - JUGADOR | CONTROLLER - SPELER
+CONTROLLER PAK | CONTROLLER PAK | CONTROLLER PAK | CONTROLLER PAK | CONTROLLER PAK | CONTROLLER PAK
+CREDITS | CREDITI | CRÉDITS | MITWIRKENDE | CRÉDITOS | CREDITS
+Cancel | Annulla | Annuler | Abbrechen | Cancelar | Annuleren
+Cancel##cc | Annulla##cc | Annuler##cc | Abbrechen##cc | Cancelar##cc | Annuleren##cc
+Change cartridge... | Cambia cartuccia... | Changer de cartouche... | Modul wechseln... | Cambiar cartucho... | Cartridge wisselen...
+Change file | Cambia file | Changer de fichier | Datei ändern | Cambiar archivo | Bestand wijzigen
+Change folder | Cambia cartella | Changer de dossier | Ordner ändern | Cambiar carpeta | Map wijzigen
+Clear | Cancella | Effacer | Leeren | Borrar | Wissen
+Clear selection | Annulla selezione | Effacer la sélection | Auswahl aufheben | Borrar selección | Selectie wissen
+Close | Chiudi | Fermer | Schließen | Cerrar | Sluiten
+Configuration | Configurazione | Configuration | Konfiguration | Configuración | Configuratie
+Configure | Configura | Configurer | Konfigurieren | Configurar | Configureren
+Country | Paese | Pays | Land | País | Land
+Credits | Crediti | Crédits | Mitwirkende | Créditos | Credits
+Custom | Personalizzato | Personnalisé | Benutzerdefiniert | Personalizado | Aangepast
+DEV | SVIL | DEV | ENTW | DES | ONTW
+DEVELOPER | SVILUPPATORE | DÉVELOPPEUR | ENTWICKLER | DESARROLLADOR | ONTWIKKELAAR
+DISPLAY | VIDEO | AFFICHAGE | ANZEIGE | PANTALLA | BEELD
+Deadzone | Zona morta | Zone morte | Totzone | Zona muerta | Dode zone
+Default | Predefinito | Par défaut | Standard | Predeterminado | Standaard
+Delete Gamepad | Elimina gamepad | Supprimer la manette | Gamepad löschen | Eliminar mando | Gamepad verwijderen
+Disable | Disattiva | Désactiver | Deaktivieren | Desactivar | Uitschakelen
+Disable all | Disattiva tutto | Tout désactiver | Alle deaktivieren | Desactivar todo | Alles uitschakelen
+Disable every installed mod feature | Disattiva tutte le funzioni mod installate | Désactiver toutes les fonctions de mod installées | Alle installierten Mod-Funktionen deaktivieren | Desactivar todas las funciones de mods instaladas | Alle geïnstalleerde modfuncties uitschakelen
+Disc | Disco | Disque | Disc | Disco | Schijf
+Disc Selection | Selezione disco | Sélection du disque | Disc-Auswahl | Selección de disco | Schijfselectie
+Disc not recognized | Disco non riconosciuto | Disque non reconnu | Disc nicht erkannt | Disco no reconocido | Schijf niet herkend
+Disc verification failed | Verifica del disco non riuscita | Échec de la vérification du disque | Disc-Prüfung fehlgeschlagen | Error al verificar el disco | Schijfcontrole mislukt
+Disc verified | Disco verificato | Disque vérifié | Disc geprüft | Disco verificado | Schijf gecontroleerd
+Disc verified (warnings) | Disco verificato (avvisi) | Disque vérifié (avertissements) | Disc geprüft (Warnungen) | Disco verificado (avisos) | Schijf gecontroleerd (waarschuwingen)
+Display name for this gamepad: | Nome da mostrare per questo gamepad: | Nom affiché pour cette manette : | Anzeigename für dieses Gamepad: | Nombre que se mostrará para este mando: | Weergavenaam voor deze gamepad:
+Display refresh | Frequenza dello schermo | Fréquence de l'écran | Bildwiederholrate | Frecuencia de la pantalla | Schermverversing
+EXP | SPER | EXP | EXP | EXP | EXP
+EXPERIMENTAL | SPERIMENTALE | EXPÉRIMENTAL | EXPERIMENTELL | EXPERIMENTAL | EXPERIMENTEEL
+Edit | Modifica | Modifier | Bearbeiten | Editar | Bewerken
+Edit##cc | Modifica##cc | Modifier##cc | Bearbeiten##cc | Editar##cc | Bewerken##cc
+Enable | Attiva | Activer | Aktivieren | Activar | Inschakelen
+Enable Assist Tools / Cheats | Attiva strumenti / trucchi | Activer les outils / triches | Hilfsmittel / Cheats aktivieren | Activar herramientas / trucos | Hulpmiddelen / cheats inschakelen
+Enable MSU-1 music | Attiva musica MSU-1 | Activer la musique MSU-1 | MSU-1-Musik aktivieren | Activar música MSU-1 | MSU-1-muziek inschakelen
+Enable ROM patch | Attiva patch ROM | Activer le patch ROM | ROM-Patch aktivieren | Activar parche de ROM | ROM-patch inschakelen
+Enable all | Attiva tutto | Tout activer | Alle aktivieren | Activar todo | Alles inschakelen
+Enable every installed mod feature | Attiva tutte le funzioni mod installate | Activer toutes les fonctions de mod installées | Alle installierten Mod-Funktionen aktivieren | Activar todas las funciones de mods instaladas | Alle geïnstalleerde modfuncties inschakelen
+Enable this feature to expose its camera bindings on the Controller page. | Attiva questa funzione per mostrare i comandi della camera nella pagina Controller. | Activez cette fonction pour afficher ses commandes de caméra dans la page Manette. | Aktiviere diese Funktion, um ihre Kamerabelegung auf der Controller-Seite anzuzeigen. | Activa esta función para mostrar sus controles de cámara en la página Mando. | Schakel deze functie in om de camerabediening op de controllerpagina te tonen.
+Enabled | Attiva | Activée | Aktiviert | Activada | Ingeschakeld
+Exclusive | Esclusivo | Exclusif | Exklusiv | Exclusiva | Exclusief
+FAST-FORWARD SPEED | VELOCITÀ AVANTI VELOCE | VITESSE D'AVANCE RAPIDE | VORSPULGESCHWINDIGKEIT | VELOCIDAD DE AVANCE RÁPIDO | SNELHEID VOORUITSPOELEN
+FMV filtering | Filtro video FMV | Filtrage des vidéos FMV | FMV-Filterung | Filtrado de vídeos FMV | FMV-filtering
+Features | Funzioni | Fonctions | Funktionen | Funciones | Functies
+File | File | Fichier | Datei | Archivo | Bestand
+Files | File | Fichiers | Dateien | Archivos | Bestanden
+Folder | Cartella | Dossier | Ordner | Carpeta | Map
+Found automatically | Trovato automaticamente | Trouvé automatiquement | Automatisch gefunden | Encontrado automáticamente | Automatisch gevonden
+Frame blending | Fusione dei fotogrammi | Fusion des images | Bildüberblendung | Fusión de fotogramas | Beeldmenging
+Frame interpolation | Interpolazione dei fotogrammi | Interpolation des images | Bildinterpolation | Interpolación de fotogramas | Beeldinterpolatie
+From | Da | De | Von | De | Van
+Full sun | Pieno sole | Plein soleil | Volle Sonne | Pleno sol | Volle zon
+Gamepad | Gamepad | Manette | Gamepad | Mando | Gamepad
+General | Generale | Général | Allgemein | General | Algemeen
+Gyro sensitivity | Sensibilità giroscopio | Sensibilité du gyroscope | Gyro-Empfindlichkeit | Sensibilidad del giroscopio | Gyrogevoeligheid
+HD texture pack | Pacchetto texture HD | Pack de textures HD | HD-Texturpaket | Paquete de texturas HD | HD-texturenpakket
+HD textures | Texture HD | Textures HD | HD-Texturen | Texturas HD | HD-texturen
+HOTKEYS | TASTI RAPIDI | RACCOURCIS | TASTENKÜRZEL | ATAJOS | SNELTOETSEN
+High-quality SPU | SPU alta qualità | SPU haute qualité | Hochwertige SPU | SPU de alta calidad | SPU van hoge kwaliteit
+Host Lobby | Ospita lobby | Héberger un salon | Lobby hosten | Crear sala | Lobby hosten
+INPUT | INPUT | ENTRÉES | EINGABE | ENTRADA | INVOER
+ISO header | Intestazione ISO | En-tête ISO | ISO-Header | Cabecera ISO | ISO-header
+Input source | Sorgente input | Source d'entrée | Eingabequelle | Fuente de entrada | Invoerbron
+Insert cartridge... | Inserisci cartuccia... | Insérer une cartouche... | Modul einlegen... | Insertar cartucho... | Cartridge plaatsen...
+Insert... | Inserisci... | Insérer... | Einlegen... | Insertar... | Plaatsen...
+Install | Installa | Installer | Installieren | Instalar | Installeren
+Install Mod Package | Installa pacchetto mod | Installer un pack de mods | Mod-Paket installieren | Instalar paquete de mods | Modpakket installeren
+Install or select a feature to configure it. | Installa o seleziona una funzione per configurarla. | Installez ou sélectionnez une fonction pour la configurer. | Installiere oder wähle eine Funktion, um sie zu konfigurieren. | Instala o selecciona una función para configurarla. | Installeer of selecteer een functie om die te configureren.
+Installed packages | Pacchetti installati | Packs installés | Installierte Pakete | Paquetes instalados | Geïnstalleerde pakketten
+Integer scaling | Scala intera | Mise à l'échelle entière | Ganzzahlige Skalierung | Escalado entero | Gehele schaling
+Internal resolution | Risoluzione interna | Résolution interne | Interne Auflösung | Resolución interna | Interne resolutie
+Join Direct | Connessione diretta | Connexion directe | Direkt beitreten | Unirse directamente | Direct deelnemen
+Keyboard | Tastiera | Clavier | Tastatur | Teclado | Toetsenbord
+Keyboard + Mouse | Tastiera + mouse | Clavier + souris | Tastatur + Maus | Teclado + ratón | Toetsenbord + muis
+LOBBY | LOBBY | SALON | LOBBY | SALA | LOBBY
+LOCALIZATION | LINGUA | LANGUE | SPRACHE | IDIOMA | TAAL
+Language | Lingua | Langue | Sprache | Idioma | Taal
+Leave Lobby | Lascia lobby | Quitter le salon | Lobby verlassen | Salir de la sala | Lobby verlaten
+Level | Livello | Niveau | Stufe | Nivel | Niveau
+Light source | Sorgente di luce | Source lumineuse | Lichtquelle | Fuente de luz | Lichtbron
+Linear | Lineare | Linéaire | Linear | Lineal | Lineair
+Linear filtering | Filtro lineare | Filtrage linéaire | Lineare Filterung | Filtrado lineal | Lineaire filtering
+MOTION | MOVIMENTO | MOUVEMENT | BEWEGUNG | MOVIMIENTO | BEWEGING
+MOUSE | MOUSE | SOURIS | MAUS | RATÓN | MUIS
+Memory Card | Memory card | Carte mémoire | Memory Card | Memory Card | Geheugenkaart
+Mismatch | Non corrisponde | Ne correspond pas | Stimmt nicht überein | No coincide | Komt niet overeen
+Mods | Mod | Mods | Mods | Mods | Mods
+NETPLAY | GIOCO IN RETE | JEU EN RÉSEAU | NETZWERKSPIEL | JUEGO EN RED | NETWERKSPEL
+Native | Originale | Natif | Nativ | Nativo | Origineel
+Nearest | Pixel netti | Au plus proche | Nächster Nachbar | Vecino más cercano | Dichtstbijzijnde
+Network Settings | Impostazioni di rete | Paramètres réseau | Netzwerkeinstellungen | Ajustes de red | Netwerkinstellingen
+New | Nuova | Nouvelle | Neu | Nueva | Nieuw
+No disc selected | Nessun disco selezionato | Aucun disque sélectionné | Keine Disc ausgewählt | Ningún disco seleccionado | Geen schijf geselecteerd
+No matching features. | Nessuna funzione corrispondente. | Aucune fonction correspondante. | Keine passenden Funktionen. | Ninguna función coincide. | Geen overeenkomende functies.
+No mod features installed. | Nessuna funzione mod installata. | Aucune fonction de mod installée. | Keine Mod-Funktionen installiert. | No hay funciones de mods instaladas. | Geen modfuncties geïnstalleerd.
+No patch selected | Nessuna patch selezionata | Aucun patch sélectionné | Kein Patch ausgewählt | Ningún parche seleccionado | Geen patch geselecteerd
+None | Nessuno | Aucun | Keiner | Ninguno | Geen
+Not selected | Non selezionato | Non sélectionné | Nicht ausgewählt | No seleccionado | Niet geselecteerd
+OK | OK | OK | OK | OK | OK
+ONLINE | ONLINE | EN LIGNE | ONLINE | EN LÍNEA | ONLINE
+Off | Disattivato | Désactivé | Aus | Desactivado | Uit
+On | Attivato | Activé | An | Activado | Aan
+OpenBIOS | OpenBIOS | OpenBIOS | OpenBIOS | OpenBIOS | OpenBIOS
+OpenGL | OpenGL | OpenGL | OpenGL | OpenGL | OpenGL
+Optimize FMV Playback | Ottimizza riproduzione FMV | Optimiser la lecture des FMV | FMV-Wiedergabe optimieren | Optimizar reproducción de FMV | FMV-weergave optimaliseren
+Output device | Dispositivo di uscita | Périphérique de sortie | Ausgabegerät | Dispositivo de salida | Uitvoerapparaat
+PLAY | GIOCA | JOUER | SPIELEN | JUGAR | SPELEN
+PLAYER | GIOCATORE | JOUEUR | SPIELER | JUGADOR | SPELER
+Package installed. Changes apply when you press PLAY. | Pacchetto installato. Le modifiche si applicano premendo GIOCA. | Pack installé. Les changements s'appliquent quand vous appuyez sur JOUER. | Paket installiert. Änderungen gelten, sobald du SPIELEN drückst. | Paquete instalado. Los cambios se aplican al pulsar JUGAR. | Pakket geïnstalleerd. Wijzigingen gelden zodra je op SPELEN drukt.
+Patch ROM | Applica patch ROM | Patcher la ROM | ROM patchen | Parchear ROM | ROM patchen
+Perspective textures | Texture prospettiche | Textures en perspective | Perspektivische Texturen | Texturas en perspectiva | Perspectieftexturen
+Player name | Nome giocatore | Nom du joueur | Spielername | Nombre del jugador | Spelernaam
+Postal code | CAP | Code postal | Postleitzahl | Código postal | Postcode
+Presentation target | Destinazione di presentazione | Cible de présentation | Darstellungsziel | Destino de presentación | Presentatiedoel
+Project page | Pagina del progetto | Page du projet | Projektseite | Página del proyecto | Projectpagina
+QUIT GAME | ESCI DAL GIOCO | QUITTER LE JEU | SPIEL BEENDEN | SALIR DEL JUEGO | SPEL AFSLUITEN
+Queued | In coda | En attente | In Warteschlange | En cola | In de wachtrij
+RESUME | RIPRENDI | REPRENDRE | FORTSETZEN | CONTINUAR | HERVATTEN
+ROM | ROM | ROM | ROM | ROM | ROM
+ROM PATCH | PATCH ROM | PATCH ROM | ROM-PATCH | PARCHE DE ROM | ROM-PATCH
+Refresh | Aggiorna | Actualiser | Aktualisieren | Actualizar | Vernieuwen
+Region | Regione | Région | Region | Región | Regio
+Remove | Rimuovi | Supprimer | Entfernen | Quitar | Verwijderen
+Rename Gamepad | Rinomina gamepad | Renommer la manette | Gamepad umbenennen | Renombrar mando | Gamepad hernoemen
+Renderer | Renderer | Moteur de rendu | Renderer | Renderizador | Renderer
+Renders the game at this height, not an upscale.\nCost grows with the square of the scale.\nMatch display uses your monitor's full resolution.\nApplies when the game starts.\nNetplay: your view only; other players are unaffected. | Disegna il gioco a questa altezza, non è un ingrandimento.\nIl costo cresce con il quadrato della scala.\nCome lo schermo usa la piena risoluzione del monitor.\nSi applica all'avvio del gioco.\nIn rete: solo la tua visuale; gli altri giocatori non cambiano. | Dessine le jeu à cette hauteur, ce n'est pas un agrandissement.\nLe coût croît avec le carré de l'échelle.\nComme l'écran utilise toute la résolution du moniteur.\nS'applique au lancement du jeu.\nEn réseau : votre vue seulement ; les autres joueurs ne changent pas. | Zeichnet das Spiel in dieser Höhe, keine Hochskalierung.\nDer Aufwand wächst mit dem Quadrat der Skalierung.\nWie Bildschirm nutzt die volle Auflösung des Monitors.\nGilt beim Start des Spiels.\nNetzwerkspiel: nur deine Ansicht; andere Spieler sind nicht betroffen. | Dibuja el juego a esta altura, no es un reescalado.\nEl coste crece con el cuadrado de la escala.\nComo la pantalla usa toda la resolución del monitor.\nSe aplica al iniciar el juego.\nEn red: solo tu vista; los demás jugadores no cambian. | Tekent het spel op deze hoogte, geen opschaling.\nDe kosten groeien met het kwadraat van de schaal.\nZoals scherm gebruikt de volledige resolutie van de monitor.\nGeldt bij het starten van het spel.\nNetwerkspel: alleen jouw beeld; andere spelers merken niets.
+Restore Defaults | Ripristina predefiniti | Rétablir les valeurs par défaut | Standard wiederherstellen | Restaurar valores predeterminados | Standaardwaarden herstellen
+Retail GBA BIOS required | Serve il BIOS GBA originale | BIOS GBA d'origine requis | Original-GBA-BIOS erforderlich | Se necesita la BIOS original de GBA | Originele GBA-BIOS vereist
+Review Camera Bindings | Controlla comandi camera | Vérifier les commandes de caméra | Kamerabelegung prüfen | Revisar controles de cámara | Camerabediening controleren
+Rewind | Riavvolgimento | Retour arrière | Zurückspulen | Rebobinado | Terugspoelen
+Rewind buffer | Memoria riavvolgimento | Mémoire du retour arrière | Rückspulpuffer | Memoria de rebobinado | Terugspoelbuffer
+Rewind interval | Intervallo riavvolgimento | Intervalle du retour arrière | Rückspulintervall | Intervalo de rebobinado | Terugspoelinterval
+Room Info | Info stanza | Infos du salon | Raum-Info | Información de la sala | Kamerinfo
+SAVES | SALVATAGGI | SAUVEGARDES | SPIELSTÄNDE | PARTIDAS GUARDADAS | OPSLAGEN
+SBI File | File SBI | Fichier SBI | SBI-Datei | Archivo SBI | SBI-bestand
+SOLAR SENSOR | SENSORE SOLARE | CAPTEUR SOLAIRE | SOLARSENSOR | SENSOR SOLAR | ZONNESENSOR
+SYSTEM | SISTEMA | SYSTÈME | SYSTEM | SISTEMA | SYSTEEM
+Sample rate | Frequenza di campionamento | Fréquence d'échantillonnage | Abtastrate | Frecuencia de muestreo | Samplefrequentie
+Save | Salva | Enregistrer | Speichern | Guardar | Opslaan
+Save Profile | Salva profilo | Enregistrer le profil | Profil speichern | Guardar perfil | Profiel opslaan
+Save##cc | Salva##cc | Enregistrer##cc | Speichern##cc | Guardar##cc | Opslaan##cc
+Scaling filter | Filtro di scala | Filtre de mise à l'échelle | Skalierungsfilter | Filtro de escalado | Schalingsfilter
+Scanline strength | Intensità scanline | Intensité des scanlines | Scanline-Stärke | Intensidad de scanlines | Scanline-sterkte
+Scanlines | Scanline | Scanlines | Scanlines | Scanlines | Scanlines
+Screen layout | Disposizione schermo | Disposition de l'écran | Bildschirmlayout | Disposición de pantalla | Schermindeling
+Screen model | Modello schermo | Modèle d'écran | Bildschirmmodell | Modelo de pantalla | Schermmodel
+Search features, groups, packages... | Cerca funzioni, gruppi, pacchetti... | Rechercher fonctions, groupes, packs... | Funktionen, Gruppen, Pakete suchen... | Buscar funciones, grupos, paquetes... | Functies, groepen, pakketten zoeken...
+Select BIOS... | Seleziona BIOS... | Choisir le BIOS... | BIOS auswählen... | Seleccionar BIOS... | BIOS kiezen...
+Select file | Seleziona file | Choisir un fichier | Datei auswählen | Seleccionar archivo | Bestand kiezen
+Select folder | Seleziona cartella | Choisir un dossier | Ordner auswählen | Seleccionar carpeta | Map kiezen
+Select it in Settings > System. | Selezionalo in Impostazioni > Sistema. | Choisissez-le dans Paramètres > Système. | Wähle es unter Einstellungen > System. | Selecciónalo en Ajustes > Sistema. | Kies het bij Instellingen > Systeem.
+Send | Invia | Envoyer | Senden | Enviar | Verzenden
+Sensitivity | Sensibilità | Sensibilité | Empfindlichkeit | Sensibilidad | Gevoeligheid
+Serial | Seriale | Numéro de série | Seriennummer | Número de serie | Serienummer
+Set player name | Imposta nome giocatore | Définir le nom du joueur | Spielernamen festlegen | Establecer nombre del jugador | Spelernaam instellen
+Settings | Impostazioni | Paramètres | Einstellungen | Ajustes | Instellingen
+Shader | Shader | Shader | Shader | Shader | Shader
+Sharp | Netto | Net | Scharf | Nítido | Scherp
+Sharp fractional | Netto frazionario | Net fractionnaire | Scharf, gebrochen | Nítido fraccional | Scherp fractioneel
+Skip (Play Unpatched) | Salta (gioca senza patch) | Passer (jouer sans patch) | Überspringen (ohne Patch spielen) | Omitir (jugar sin parche) | Overslaan (spelen zonder patch)
+Skip FMVs | Salta i filmati | Passer les vidéos | Videos überspringen | Omitir vídeos | Video's overslaan
+Skip launcher on boot | Salta il launcher all'avvio | Passer le lanceur au démarrage | Launcher beim Start überspringen | Omitir el lanzador al iniciar | Launcher overslaan bij opstarten
+Software | Software | Logiciel | Software | Software | Software
+Source:  | Origine:  | Source :  | Quelle:  | Origen:  | Bron:
+Supersampling | Supersampling | Suréchantillonnage | Supersampling | Supermuestreo | Supersampling
+Texture filtering | Filtro texture | Filtrage des textures | Texturfilterung | Filtrado de texturas | Texturefiltering
+These are not installed. Fix the manifest and restart, or run: psxmod validate <path> | Non sono installati. Correggi il manifest e riavvia, oppure esegui: psxmod validate <percorso> | Ils ne sont pas installés. Corrigez le manifeste et redémarrez, ou lancez : psxmod validate <chemin> | Diese sind nicht installiert. Korrigiere das Manifest und starte neu, oder führe aus: psxmod validate <Pfad> | No están instalados. Corrige el manifiesto y reinicia, o ejecuta: psxmod validate <ruta> | Deze zijn niet geïnstalleerd. Corrigeer het manifest en start opnieuw, of voer uit: psxmod validate <pad>
+This mod adds live camera input. Review the current right-stick and keyboard bindings before playing. | Questa mod aggiunge il controllo della camera in tempo reale. Controlla i comandi dello stick destro e della tastiera prima di giocare. | Ce mod ajoute le contrôle de la caméra en direct. Vérifiez les commandes du stick droit et du clavier avant de jouer. | Diese Mod fügt eine Live-Kamerasteuerung hinzu. Prüfe die Belegung des rechten Sticks und der Tastatur vor dem Spielen. | Este mod añade control de cámara en directo. Revisa los controles del stick derecho y del teclado antes de jugar. | Deze mod voegt live camerabediening toe. Controleer de toewijzing van de rechterstick en het toetsenbord voor het spelen.
+Tracks | Tracce | Pistes | Spuren | Pistas | Sporen
+Use OpenBIOS | Usa OpenBIOS | Utiliser OpenBIOS | OpenBIOS verwenden | Usar OpenBIOS | OpenBIOS gebruiken
+Use default | Usa predefinito | Utiliser la valeur par défaut | Standard verwenden | Usar predeterminado | Standaard gebruiken
+VSync | VSync | Synchro verticale | VSync | Sincronización vertical | VSync
+View Mods | Vedi mod | Voir les mods | Mods anzeigen | Ver mods | Mods bekijken
+Volume | Volume | Volume | Lautstärke | Volumen | Volume
+Window size | Dimensione finestra | Taille de la fenêtre | Fenstergröße | Tamaño de ventana | Venstergrootte
+Works, but has not been validated on this game. Expect rough edges, and turn it off if something looks wrong. | Funziona, ma non è stata verificata su questo gioco. Aspettati qualche imperfezione e disattivala se qualcosa non va. | Fonctionne, mais n'a pas été validé sur ce jeu. Attendez-vous à des imperfections et désactivez-le si quelque chose cloche. | Funktioniert, wurde aber mit diesem Spiel nicht geprüft. Rechne mit Ecken und Kanten und schalte es aus, wenn etwas falsch aussieht. | Funciona, pero no se ha validado en este juego. Espera imperfecciones y desactívalo si algo se ve mal. | Werkt, maar is niet gecontroleerd op dit spel. Verwacht oneffenheden en schakel het uit als iets er verkeerd uitziet.
+[ press... ] | [ premi... ] | [ appuyez... ] | [ drücken... ] | [ pulsa... ] | [ druk... ]
+connected | connesso | connecté | verbunden | conectado | verbonden
+console default | predefinito della console | par défaut de la console | Konsolenstandard | predeterminado de la consola | consolestandaard
+not assigned | non assegnato | non attribué | nicht zugewiesen | sin asignar | niet toegewezen
+required | obbligatorio | requis | erforderlich | obligatorio | vereist
+Open launcher | Apri launcher | Ouvrir le lanceur | Launcher öffnen | Abrir lanzador | Launcher openen
+Save states menu | Menu stati di salvataggio | Menu des sauvegardes d'état | Speicherstand-Menü | Menú de estados guardados | Menu met opslagstanden
+Window scale | Scala finestra | Échelle de la fenêtre | Fensterskalierung | Escala de ventana | Vensterschaal
+Assist Tools / Cheats | Strumenti / trucchi | Outils / triches | Hilfsmittel / Cheats | Herramientas / trucos | Hulpmiddelen / cheats
+Controller | Controller | Manette | Controller | Mando | Controller
+Fullscreen | Schermo intero | Plein écran | Vollbild | Pantalla completa | Volledig scherm
+Match display | Come lo schermo | Comme l'écran | Wie Bildschirm | Como la pantalla | Zoals scherm
+Reset | Reset | Réinitialiser | Zurücksetzen | Reiniciar | Resetten
+Pause | Pausa | Pause | Pause | Pausa | Pauze
+Pause (dimmed) | Pausa (scurita) | Pause (assombrie) | Pause (abgedunkelt) | Pausa (oscurecida) | Pauze (gedimd)
+Fast-forward | Avanti veloce | Avance rapide | Vorspulen | Avance rápido | Vooruitspoelen
+Window bigger | Finestra più grande | Fenêtre plus grande | Fenster größer | Ventana más grande | Venster groter
+Window smaller | Finestra più piccola | Fenêtre plus petite | Fenster kleiner | Ventana más pequeña | Venster kleiner
+Volume up | Alza volume | Monter le volume | Lauter | Subir volumen | Volume omhoog
+Volume down | Abbassa volume | Baisser le volume | Leiser | Bajar volumen | Volume omlaag
+FPS readout | Indicatore FPS | Compteur FPS | FPS-Anzeige | Contador de FPS | FPS-teller
+Toggle renderer | Cambia renderer | Changer de moteur de rendu | Renderer wechseln | Cambiar renderizador | Renderer wisselen

@@ -33,9 +33,16 @@ All enhancements live in the bundled **Toy Story Racer Widescreen** mod
 package (launcher → Mods) and can be switched off.
 
 On a first start the game is set up the way it is meant to be played:
-widescreen with the native renderer on, the window opening in the shape of
-your monitor, 960-line internal resolution with bilinear filtering. Every one of them can be changed in the
+widescreen with the native renderer on, full screen at your display's own
+resolution (a 1920-wide window when windowed) with bilinear filtering, and
+the high-quality SPU sound. Every one of them can be changed in the
 launcher (Settings and Mods); an existing install keeps its own choices.
+
+**Launcher in six languages** — English, Italian, French, German, Spanish
+and Dutch, the mod options included. The *Language* button on the
+launcher's main page sets the game's language and the launcher's at once
+(*Ask* keeps the game's own language choice and shows the launcher in your
+Windows language).
 
 **Three discs, one game** — the setup takes whichever of your discs you
 select (European Es, It, Nl, American, or European Fr, De) and builds that
@@ -118,9 +125,13 @@ exact place on every polygon however the camera cuts it (no sliding, no
 seams, straight lines on uneven floors), and the race camera and the pre-race
 flight are worked out without the game's rounding: no small jolts.
 
-**50 fps races** — the PAL game runs at 25 fps; races can run at 50 fps (one
-player by default, two players optional on a fast PC). Game speed and music
-are unchanged. The NTSC version runs at 30 fps and its races at 60 fps.
+**50 fps races** — the PAL game runs at 25 fps; its races and menus run at
+50 fps, with any number of players. Game speed and music are unchanged. The
+NTSC version runs at 30 fps and at 60 fps here.
+
+**Every kart in full detail** — the game draws the karts and drivers other
+than the player's with a simpler model; here every one uses its detailed
+model.
 
 **HUD size** — 100 / 85 / 75 / 65 % (default 85 %): the low-resolution HUD
 and menu art is drawn smaller so it looks sharper next to the high-resolution
@@ -173,6 +184,10 @@ character on the same select screen. Assign their controllers (a pad or
 the keyboard) in the launcher's controller settings. Each view only
 processes the scenery inside its own quarter, so four players keep 50 / 60
 fps (tested at 32:9 on an RTX 4070, the attic stairs included).
+With three players, player 3's quarter is at the bottom left or right
+(*Three players on one PC: player 3's view*) and the free quarter shows the
+race progress bar. The wrong-way sign (the Etch A Sketch) can be drawn
+smaller for every player (*Wrong-way sign size*, 100 to 50 %).
 
 **Online play (experimental)** — two to four players, one per PC, each with a
 full-screen view of their own kart (*Online play*, Fixes group, on by
@@ -188,7 +203,7 @@ default). Played on one PC, the two-player game keeps its split screen:
 - The host opens port **27450, TCP and UDP**, on the router, unless both
   players use a VPN such as Radmin VPN.
 - Both PCs need the **same disc version** (e.g. both USA) and the same mod
-  options that change the game (frame rate, CPU overclock, track detail,
+  options that change the game (CPU overclock, track detail,
   polygon pool, music change, widescreen, instant loading, instant memory
   card, voice language); the connection is refused with the name of the option that
   differs. Picture options (resolution, aspect, HUD size...) may differ.
@@ -280,7 +295,13 @@ CPU overclock, and for the online play a per-frame pad hook, save state
 transfer, hidden/remapped drawing areas, a foreign-disc hook, fast cycles,
 instant draw lists and a rollback module (psx_modrb), and more). They ship inside the release zip and are kept here as
 `patches/psxrecomp-toystoryracer.patch` against the pinned `psxrecomp`
-submodule commit.
+submodule commit. The launcher's language button and the wider mod option
+labels are a small change to `recomp-ui`, kept as
+`patches/recomp-ui-toystoryracer.patch`; the launcher's texts in six
+languages are this project's `launcher/launcher_i18n.cpp` (texts in
+`launcher/launcher_i18n.txt`, table made by `tools/gen_launcher_i18n.py`),
+the mod options' translations `tools/manifest_i18n.txt` (applied to the
+manifests by `tools/apply_manifest_i18n.py`).
 
 ## Legal
 
@@ -298,6 +319,7 @@ builds embed it via `APP_ICON`. Launcher box art: `launcher_assets/img/`
 ```bash
 git submodule update --init --recursive
 git -C psxrecomp apply --ignore-whitespace ../patches/psxrecomp-toystoryracer.patch
+git -C recomp-ui apply --ignore-whitespace ../patches/recomp-ui-toystoryracer.patch
 ./psxrecomp/tools/ci/build_emitters.sh
 python3 psxrecomp/psxrecomp_cli.py generate \
   --config game.toml --project-root . --disc disc/<your>.cue

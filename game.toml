@@ -81,11 +81,17 @@ disc_folder = "tsr_data"
 [video]
 renderer = "opengl"
 aspect_ratio = "4:3"
-# First-run look (the launcher's Display settings override it): 960 lines
-# (4x) keeps the native scenery sharp and 50 fps races cheap on most GPUs.
-internal_resolution = 960
+# First-run look (the launcher's Display settings override it): the
+# display's own resolution, exclusive fullscreen at 1920 wide when windowed.
+internal_resolution = "display"
+window_width = 1920
+fullscreen = 2
 texture_filtering = "bilinear"
 perspective_texturing = true
+
+[audio]
+# the SPU's float mixing (cleaner sound); the launcher's setting overrides it
+spu_hq = true
 
 [controller]
 default_mode = "digital"
@@ -145,6 +151,18 @@ clip_edge_width = 511
 # 32:9 view, are that shallow, so the sky ended before the screen edge; keep
 # every cell in front of the camera (OTZ > 1). Cells wholly behind it still
 # have OTZ 0 and stay skipped.
+
+# Every kart and driver in its detailed model: the plain one (the parts'
+# second list, sp+104 set) was used unless kart+797 and gp+1912 were clear
+# (only the view's own kart): the flag's tests skipped, it stays 0.
+
+[[recompiler.patch]]
+id = "kart-detail-800429F0"
+address = "0x800429F0"
+expected = "0x14400005"
+replacement = "0x10000007"
+note = "kart draw 0x80042718: detailed models for every kart"
+
 [[recompiler.patch]]
 id = "sky-cell-depth-80011ECC"
 address = "0x80011ECC"

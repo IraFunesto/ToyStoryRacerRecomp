@@ -121,7 +121,7 @@ index b2eb1a80..530b0006 100644
      ss << "extern uint32_t psx_ws_clip_edge_x(uint32_t v, uint32_t w); /* ws cull clip-edge bound load (gpu.c) */\n";
      ss << "extern int  psx_ws_cull_vxrange(uint32_t x, uint32_t imm); /* ws masked-u16 X window */\n";
 diff --git a/recompiler/src/config_loader.cpp b/recompiler/src/config_loader.cpp
-index aa7329e8..7a101f1f 100644
+index aa7329e8..2b4862d2 100644
 --- a/recompiler/src/config_loader.cpp
 +++ b/recompiler/src/config_loader.cpp
 @@ -476,6 +476,11 @@ static RuntimeConfig parse_runtime_block(const toml::value& cfg, const fs::path&
@@ -136,8 +136,23 @@ index aa7329e8..7a101f1f 100644
      if (runtime.contains("overlay_capture_history")) {
          rt.overlay_capture_history =
              toml::find<bool>(runtime, "overlay_capture_history");
+@@ -633,6 +638,14 @@ static RuntimeConfig parse_runtime_block(const toml::value& cfg, const fs::path&
+             }
+             rt.video_window_width = static_cast<int>(n);
+         }
++        if (video.contains("fullscreen")) {
++            const auto n = toml::find<int64_t>(video, "fullscreen");
++            if (n < 0 || n > 2) {
++                throw std::runtime_error(fmt::format(
++                    "[video] fullscreen must be 0 (windowed), 1 (borderless) or 2 (exclusive): {}", n));
++            }
++            rt.video_fullscreen = static_cast<int>(n);
++        }
+         if (video.contains("antialiasing")) {
+             rt.video_antialiasing = toml::find<bool>(video, "antialiasing");
+         }
 diff --git a/recompiler/src/config_loader.h b/recompiler/src/config_loader.h
-index b2e9a1d2..72070bbb 100644
+index b2e9a1d2..5786dc0c 100644
 --- a/recompiler/src/config_loader.h
 +++ b/recompiler/src/config_loader.h
 @@ -274,6 +274,14 @@ struct RuntimeConfig {
@@ -155,6 +170,14 @@ index b2e9a1d2..72070bbb 100644
      // overlay_capture_history: opt-in durable capture history. The runtime
      // keeps overlay_captures.json as an atomic latest snapshot for the live
      // compiler and additionally appends every changed coherent snapshot to
+@@ -406,6 +414,7 @@ struct RuntimeConfig {
+     // Optional initial window width declared by the title profile. Zero keeps
+     // the historical fit-to-display behavior; player settings may override it.
+     int                   video_window_width = 0;
++    int                   video_fullscreen = -1;   // first-run default (settings.toml overrides): 0 windowed, 1 borderless, 2 exclusive
+ 
+     // antialiasing: when true the present path uses linear filtering when
+     // scaling the framebuffer to the window (smooths the supersample
 diff --git a/runtime/include/bios_hle.h b/runtime/include/bios_hle.h
 index f9547eb8..12379a56 100644
 --- a/runtime/include/bios_hle.h
@@ -352,6 +375,43 @@ index 93c8de19..bc9de540 100644
  uint32_t psx_mod_memory_alloc(uint32_t size, uint32_t alignment);
  /* Allocations are fixed during activation. Snapshot allocated bytes, never
   * host pointers; immutable host assets are reconstructed separately. */
+diff --git a/runtime/include/mod_packages.h b/runtime/include/mod_packages.h
+index 76ece89b..ef4b2aa8 100644
+--- a/runtime/include/mod_packages.h
++++ b/runtime/include/mod_packages.h
+@@ -47,9 +47,14 @@ enum class ModOptionType {
+     Integer,
+ };
+ 
++/* Translations of a manifest text: key "<field>_<language>" (label_it,
++ * description_fr, name_de...), shown by the launcher in its language. */
++using ModLocalized = std::map<std::string, std::string>;
++
+ struct ModChoice {
+     std::string value;
+     std::string label;
++    ModLocalized localized;
+ };
+ 
+ struct ModOption {
+@@ -69,6 +74,9 @@ struct ModOption {
+      * it out and plugins ignore its value. Models "tick Instant and the speed
+      * box stops mattering" without inventing a second widget type. */
+     std::string disabled_by;
++    ModLocalized localized;
++    /* the launcher's own texts follow this option's value (a language code) */
++    bool ui_language = false;
+ };
+ 
+ struct ModFeature {
+@@ -81,6 +89,7 @@ struct ModFeature {
+     bool default_enabled = false;
+     bool hidden = false;
+     bool legacy = false;
++    ModLocalized localized;
+ };
+ 
+ enum class ModConstraintKind {
 diff --git a/runtime/include/mod_plugins.h b/runtime/include/mod_plugins.h
 index 471041bd..4311e844 100644
 --- a/runtime/include/mod_plugins.h
@@ -3495,7 +3555,7 @@ index 0dc8e173..a147bcdb 100644
      if (!handle) return 0;
      auto* reader = static_cast<PS1::ISOReader*>(handle);
 diff --git a/runtime/src/main.cpp b/runtime/src/main.cpp
-index a5241863..351b26ec 100644
+index a5241863..43f3a8c1 100644
 --- a/runtime/src/main.cpp
 +++ b/runtime/src/main.cpp
 @@ -16,6 +16,7 @@
@@ -4025,7 +4085,17 @@ index a5241863..351b26ec 100644
              if (gc.runtime.has_memcard_dir)  memcard_dir   = gc.runtime.memcard_dir;
              if (gc.runtime.has_window_title) window_title  = gc.runtime.window_title;
              if (gc.runtime.has_debug_port)   debug_port    = gc.runtime.debug_port;
-@@ -14203,6 +14440,11 @@ int main(int argc, char** argv) {
+@@ -13091,6 +13328,9 @@ int main(int argc, char** argv) {
+             if (gc.runtime.video_window_width > 0) {
+                 g_video_win_w = gc.runtime.video_window_width;
+             }
++            if (gc.runtime.video_fullscreen >= 0) {
++                g_fullscreen = gc.runtime.video_fullscreen;   /* settings.toml overrides */
++            }
+             g_video_aa         = gc.runtime.video_antialiasing;
+             g_video_texfilter  = gc.runtime.video_texture_filter;
+             g_video_fmv_filter = gc.runtime.video_fmv_filter;
+@@ -14203,6 +14443,11 @@ int main(int argc, char** argv) {
                      resolved_disc = cli_disc;
              }
              std::string rui_initial_disc = resolved_disc.string();
@@ -4037,7 +4107,7 @@ index a5241863..351b26ec 100644
              std::string rui_title = (game_name.empty() ? std::string("PSX") : game_name)
                                       + " - Launcher";
  
-@@ -14927,6 +15169,7 @@ int main(int argc, char** argv) {
+@@ -14927,6 +15172,7 @@ int main(int argc, char** argv) {
      if (game_config_path || disc_override_path || !resolved_disc.empty()) {
          resolved_disc = resolve_disc_for_runtime(
              resolved_disc, disc_override_path, game_id, argv[0]);
@@ -4045,7 +4115,7 @@ index a5241863..351b26ec 100644
          if (game_config_path && resolved_disc.empty()) {
              std::fprintf(stderr, "psxrecomp: no disc image selected; exiting.\n");
              return 1;
-@@ -15498,6 +15741,7 @@ session_reboot:
+@@ -15498,6 +15744,7 @@ session_reboot:
    if (g_headless) {
      audio_trace_init();
      psx_set_midframe_audio_pump(sdl_audio_pump_midframe);
@@ -4053,7 +4123,7 @@ index a5241863..351b26ec 100644
      sdl_audio_pump_midframe();
    }
  #endif
-@@ -15597,6 +15841,7 @@ session_reboot:
+@@ -15597,6 +15844,7 @@ session_reboot:
       * depend on a successful host open (Win↔Linux aux/spu fork). Routed
       * through the gated wrapper so turbo mute/sink still apply. */
      psx_set_midframe_audio_pump(sdl_audio_pump_midframe);
@@ -4287,8 +4357,57 @@ index 6f63240e..347e6222 100644
      cls = render_pass_store_to(&t, addr, val, width);
      if (cls >= 0) g_render_pass_dropped_writes[cls]++;
  }
+diff --git a/runtime/src/mod_packages.cpp b/runtime/src/mod_packages.cpp
+index d6196dab..5b97ae05 100644
+--- a/runtime/src/mod_packages.cpp
++++ b/runtime/src/mod_packages.cpp
+@@ -21,6 +21,19 @@ namespace fs = std::filesystem;
+ 
+ namespace PSXRecompV4 {
+ namespace {
++/* label_it, description_fr, name_de, group_es...: a manifest text's translations */
++void read_localized(const toml::value& v, ModLocalized& out) {
++    if (!v.is_table()) return;
++    for (const auto& kv : v.as_table()) {
++        const std::string& key = kv.first;
++        const size_t us = key.rfind('_');
++        if (us == std::string::npos || key.size() - us - 1 < 2 || key.size() - us - 1 > 5) continue;
++        const std::string field = key.substr(0, us);
++        if (field != "name" && field != "label" && field != "description" && field != "group") continue;
++        if (!kv.second.is_string()) continue;
++        out[key] = toml::get<std::string>(kv.second);
++    }
++}
+ 
+ constexpr uint32_t kMinFormatVersion = 1;
+ constexpr uint32_t kMaxFormatVersion = 7;
+@@ -1668,6 +1681,7 @@ bool ModPackageManager::read_manifest(const fs::path& path, ModPackage& out,
+                 feature.default_enabled =
+                     toml::find_or<bool>(v, "default_enabled", false);
+                 feature.hidden = toml::find_or<bool>(v, "hidden", false);
++                read_localized(v, feature.localized);
+                 feature.channel = out.channel;
+                 if (v.contains("channel")) {
+                     if (out.format_version < 6)
+@@ -1711,6 +1725,8 @@ bool ModPackageManager::read_manifest(const fs::path& path, ModPackage& out,
+                 option.group = v.contains("group") ? toml::find<std::string>(v, "group") : "General";
+                 option.disabled_by =
+                     v.contains("disabled_by") ? toml::find<std::string>(v, "disabled_by") : "";
++                read_localized(v, option.localized);
++                option.ui_language = toml::find_or<bool>(v, "ui_language", false);
+                 const std::string type = toml::find<std::string>(v, "type");
+                 if (!find_feature(out, option.feature_id))
+                     throw std::runtime_error("option references unknown feature");
+@@ -1729,6 +1745,7 @@ bool ModPackageManager::read_manifest(const fs::path& path, ModPackage& out,
+                         ModChoice choice;
+                         choice.value = toml::find<std::string>(c, "value");
+                         choice.label = toml::find<std::string>(c, "label");
++                        read_localized(c, choice.localized);
+                         option.choices.push_back(std::move(choice));
+                     }
+                     const auto found = std::find_if(option.choices.begin(), option.choices.end(),
 diff --git a/runtime/src/mod_runtime.cpp b/runtime/src/mod_runtime.cpp
-index d5600377..ceb3b922 100644
+index d5600377..16d8616a 100644
 --- a/runtime/src/mod_runtime.cpp
 +++ b/runtime/src/mod_runtime.cpp
 @@ -1,7 +1,10 @@
@@ -4302,7 +4421,15 @@ index d5600377..ceb3b922 100644
  #include "mod_packages.h"
  #include "mod_plugins.h"
  #include "gpu.h"
-@@ -111,6 +114,12 @@ void clear_function_entry_hooks() {
+@@ -12,6 +15,7 @@
+ #include "recomp_launcher.h"
+ #endif
+ 
++#include <chrono>
+ #include <algorithm>
+ #include <array>
+ #include <cctype>
+@@ -111,6 +115,12 @@ void clear_function_entry_hooks() {
      g_psx_mod_function_entry_hooks = 0;
  }
  
@@ -4315,7 +4442,155 @@ index d5600377..ceb3b922 100644
  void build_function_entry_hooks(const RuntimeMods& s) {
      clear_function_entry_hooks();
      if (!s.initialized || !s.plan.ok) return;
-@@ -1150,7 +1159,7 @@ bool mod_runtime_initialize(const std::filesystem::path& root,
+@@ -645,6 +655,62 @@ void copy_text(char* out, size_t capacity, const std::string& value) {
+     std::snprintf(out, capacity, "%s", value.c_str());
+ }
+ 
++/* the language of the system's interface ("it", "fr"...), else "en" */
++std::string system_language() {
++    std::string code;
++#if defined(_WIN32)
++    wchar_t name[LOCALE_NAME_MAX_LENGTH] = {};
++    if (GetUserDefaultUILanguage() &&
++        LCIDToLocaleName(MAKELCID(GetUserDefaultUILanguage(), SORT_DEFAULT),
++                         name, LOCALE_NAME_MAX_LENGTH, 0) > 0)
++        for (int i = 0; i < 2 && name[i]; ++i) code += (char)name[i];
++#else
++    const char* env = std::getenv("LANG");
++    if (env && std::strlen(env) >= 2) code.assign(env, 2);
++#endif
++    return code.size() == 2 ? code : "en";
++}
++
++/* The launcher's language: the value of an enabled feature's option marked
++ * ui_language = true in its manifest ("en" without one, or for a value that
++ * is not a language code such as "ask": then the system's). */
++std::string launcher_language_now() {
++    for (const auto& item : state().manager.packages()) {
++        const ModPackage* package = selected_package(item.first);
++        if (!package) continue;
++        for (const ModOption& option : package->options) {
++            if (!option.ui_language) continue;
++            if (!state().manager.feature_enabled(package->id, option.feature_id)) continue;
++            const std::string v = state().manager.feature_option_value(
++                package->id, option.feature_id, option.id);
++            if (v.size() >= 2 && v.size() <= 5 && v != "ask") return v;
++        }
++    }
++    return system_language();
++}
++
++/* asked for every text the launcher draws: looked up again at most every
++ * 100 ms (a change in the launcher shows at once to the eye) */
++const std::string& launcher_language() {
++    static std::string language = "en";
++    static std::chrono::steady_clock::time_point at{};
++    const auto now = std::chrono::steady_clock::now();
++    if (at == std::chrono::steady_clock::time_point{} ||
++        now - at > std::chrono::milliseconds(100)) {
++        language = launcher_language_now();
++        at = now;
++    }
++    return language;
++}
++
++/* a manifest text in the launcher's language, else as written */
++const std::string& localized(const ModLocalized& tr, const char* field,
++                             const std::string& text) {
++    if (tr.empty()) return text;
++    const auto found = tr.find(std::string(field) + "_" + launcher_language());
++    return found != tr.end() ? found->second : text;
++}
++
+ int provider_package_count(void*) {
+     return (int)state().manager.packages().size();
+ }
+@@ -691,9 +757,10 @@ int provider_option_get(void*, const char* package_id, int index,
+     const ModOption& option = package->options[(size_t)index];
+     std::memset(out, 0, sizeof(*out));
+     copy_text(out->id, sizeof(out->id), option.id);
+-    copy_text(out->label, sizeof(out->label), option.label);
+-    copy_text(out->description, sizeof(out->description), option.description);
+-    copy_text(out->group, sizeof(out->group), option.group);
++    copy_text(out->label, sizeof(out->label), localized(option.localized, "label", option.label));
++    copy_text(out->description, sizeof(out->description),
++              localized(option.localized, "description", option.description));
++    copy_text(out->group, sizeof(out->group), localized(option.localized, "group", option.group));
+     copy_text(out->value, sizeof(out->value), selected_value(*package, option));
+     copy_text(out->default_value, sizeof(out->default_value), option.default_value);
+     out->type = option.type == ModOptionType::Boolean ? RECOMP_MOD_OPTION_BOOLEAN :
+@@ -717,7 +784,9 @@ int provider_choice_get(void*, const char* package_id, const char* option_id,
+     if (option == package->options.end() || (size_t)index >= option->choices.size()) return 0;
+     std::memset(out, 0, sizeof(*out));
+     copy_text(out->value, sizeof(out->value), option->choices[(size_t)index].value);
+-    copy_text(out->label, sizeof(out->label), option->choices[(size_t)index].label);
++    copy_text(out->label, sizeof(out->label),
++              localized(option->choices[(size_t)index].localized, "label",
++                        option->choices[(size_t)index].label));
+     return 1;
+ }
+ 
+@@ -727,8 +796,12 @@ int mutate(Callback callback);
+ bool provider_feature_at(int index, const ModPackage*& package,
+                          const ModFeature*& feature) {
+     if (index < 0) return false;
++    /* the game's own packages first, the framework's (psx.*) after: the
++     * launcher lists the groups in this order */
++    for (int pass = 0; pass < 2; ++pass)
+     for (const auto& [package_id, versions] : state().manager.packages()) {
+         (void)versions;
++        if ((package_id.rfind("psx.", 0) == 0) != (pass == 1)) continue;
+         const ModPackage* selected = selected_package(package_id);
+         if (!selected) continue;
+         for (const ModFeature& candidate : selected->features) {
+@@ -779,7 +852,7 @@ int provider_feature_get(void*, int index, RecompLauncherCModFeature* out) {
+     copy_text(out->package_id, sizeof(out->package_id), package->id);
+     copy_text(out->package_version, sizeof(out->package_version), package->version);
+     copy_text(out->package_name, sizeof(out->package_name), package->name);
+-    copy_text(out->name, sizeof(out->name), feature->name);
++    copy_text(out->name, sizeof(out->name), localized(feature->localized, "name", feature->name));
+     copy_text(out->author, sizeof(out->author),
+               feature->author.empty() ? package->author : feature->author);
+     out->author_link_count = std::min(
+@@ -790,10 +863,11 @@ int provider_feature_get(void*, int index, RecompLauncherCModFeature* out) {
+         copy_text(out->author_links[i].url, sizeof(out->author_links[i].url),
+                   package->author_links[(size_t)i].url);
+     }
+-    copy_text(out->description, sizeof(out->description), feature->description);
++    copy_text(out->description, sizeof(out->description),
++              localized(feature->localized, "description", feature->description));
+     copy_text(out->source_name, sizeof(out->source_name), package->source_name);
+     copy_text(out->source_url, sizeof(out->source_url), package->source_url);
+-    copy_text(out->group, sizeof(out->group), feature->group);
++    copy_text(out->group, sizeof(out->group), localized(feature->localized, "group", feature->group));
+     out->hidden = feature->hidden ? 1 : 0;
+     switch (feature->channel) {
+         case ModChannel::Experimental:
+@@ -833,9 +907,10 @@ int provider_feature_option_get(void*, const char* package_id,
+     const ModOption& option = *options[(size_t)index];
+     std::memset(out, 0, sizeof(*out));
+     copy_text(out->id, sizeof(out->id), option.id);
+-    copy_text(out->label, sizeof(out->label), option.label);
+-    copy_text(out->description, sizeof(out->description), option.description);
+-    copy_text(out->group, sizeof(out->group), option.group);
++    copy_text(out->label, sizeof(out->label), localized(option.localized, "label", option.label));
++    copy_text(out->description, sizeof(out->description),
++              localized(option.localized, "description", option.description));
++    copy_text(out->group, sizeof(out->group), localized(option.localized, "group", option.group));
+     copy_text(out->value, sizeof(out->value),
+               state().manager.feature_option_value(
+                   package_id, feature_id, option.id));
+@@ -872,7 +947,8 @@ int provider_feature_choice_get(void*, const char* package_id,
+     copy_text(out->value, sizeof(out->value),
+               option->choices[(size_t)index].value);
+     copy_text(out->label, sizeof(out->label),
+-              option->choices[(size_t)index].label);
++              localized(option->choices[(size_t)index].localized, "label",
++                        option->choices[(size_t)index].label));
+     return 1;
+ }
+ 
+@@ -1150,7 +1226,7 @@ bool mod_runtime_initialize(const std::filesystem::path& root,
                              std::string* error) {
      RuntimeMods& s = state();
      s.manager.set_root({});
@@ -4324,7 +4599,7 @@ index d5600377..ceb3b922 100644
      s.plan = {};
      s.validation = {};
      s.raw_disc_index.clear();
-@@ -1204,7 +1213,7 @@ bool mod_runtime_clear_for_netplay(std::string* error) {
+@@ -1204,7 +1280,7 @@ bool mod_runtime_clear_for_netplay(std::string* error) {
          if (error) error->clear();
          return true;
      }
@@ -4333,7 +4608,7 @@ index d5600377..ceb3b922 100644
      s.plan = {};
      s.validation = {};
      s.raw_disc_index.clear();
-@@ -1277,7 +1286,7 @@ bool mod_runtime_commit(const std::filesystem::path& disc_path, std::string* err
+@@ -1277,7 +1353,7 @@ bool mod_runtime_commit(const std::filesystem::path& disc_path, std::string* err
      }
      /* Hooks follow activation, never a bare commit: a new plan runs none of
       * its function-entry hooks until mod_runtime_activate_plugins(). */
@@ -4342,7 +4617,56 @@ index d5600377..ceb3b922 100644
      s.plan = std::move(plan);
      build_disc_index(s);
      s.effective_disc_path = std::move(effective_disc);
-@@ -1407,10 +1416,49 @@ extern "C" int psx_mod_read_disc_file(const char* path, void* buffer,
+@@ -1304,8 +1380,48 @@ void mod_runtime_set_hide_hidden_features(bool hide) {
+ }
+ #endif
+ 
++#if defined(RECOMP_LAUNCHER)
++/* the launcher's language (see launcher_language) for its own texts */
++const char* mod_launcher_language() {
++    return launcher_language().c_str();
++}
++
++/* the option marked ui_language, for the launcher's language picker */
++bool mod_launcher_language_option(std::string& package_id,
++                                  std::string& feature_id,
++                                  std::string& option_id) {
++    for (const auto& item : state().manager.packages()) {
++        const ModPackage* package = selected_package(item.first);
++        if (!package) continue;
++        for (const ModOption& option : package->options) {
++            if (!option.ui_language) continue;
++            package_id = package->id;
++            feature_id = option.feature_id;
++            option_id = option.id;
++            return true;
++        }
++    }
++    return false;
++}
++#endif
+ } // namespace PSXRecompV4
+ 
++#if defined(RECOMP_LAUNCHER)
++extern "C" const char* psx_launcher_language(void) {
++    return PSXRecompV4::mod_launcher_language();
++}
++
++extern "C" int psx_launcher_language_option(char* package_id, char* feature_id,
++                                            char* option_id, int capacity) {
++    std::string p, f, o;
++    if (capacity <= 0 || !PSXRecompV4::mod_launcher_language_option(p, f, o)) return 0;
++    std::snprintf(package_id, (size_t)capacity, "%s", p.c_str());
++    std::snprintf(feature_id, (size_t)capacity, "%s", f.c_str());
++    std::snprintf(option_id, (size_t)capacity, "%s", o.c_str());
++    return 1;
++}
++#endif
++
+ extern "C" void mod_runtime_on_dispatch(uint32_t target) {
+     using namespace PSXRecompV4;
+     RuntimeMods& s = state();
+@@ -1407,10 +1523,49 @@ extern "C" int psx_mod_read_disc_file(const char* path, void* buffer,
      } catch (...) { return 0; }
  }
  
@@ -4392,7 +4716,7 @@ index d5600377..ceb3b922 100644
      if (!s.initialized || !s.plan.ok) return;
      for (const ModResolution::Plugin& plugin : s.plan.plugins) {
          s.current_plugin = &plugin;
-@@ -1523,6 +1571,14 @@ extern "C" int32_t psx_mod_widescreen_x_margin(void) {
+@@ -1523,6 +1678,14 @@ extern "C" int32_t psx_mod_widescreen_x_margin(void) {
      return (int32_t)psx_ws_x_margin();
  }
  
@@ -4407,7 +4731,7 @@ index d5600377..ceb3b922 100644
  extern "C" void psx_mod_tag_hud_primitive(uint32_t primitive, int edge) {
      gpu_ws_tag_hud_primitive(primitive, edge);
  }
-@@ -1563,9 +1619,25 @@ extern "C" int psx_mod_register_function_entry_plugin(
+@@ -1563,9 +1726,25 @@ extern "C" int psx_mod_register_function_entry_plugin(
      return mod_register_function_entry_plugin(id, address, callback) ? 1 : 0;
  }
  
@@ -4435,7 +4759,7 @@ index d5600377..ceb3b922 100644
      RuntimeMods& s = state();
      const auto& table = active_function_entry_hooks();
      const uint32_t key = function_entry_key(address);
-@@ -1575,9 +1647,82 @@ extern "C" void psx_mod_function_entry(CPUState* cpu, uint32_t address) {
+@@ -1575,9 +1754,82 @@ extern "C" void psx_mod_function_entry(CPUState* cpu, uint32_t address) {
      for (; it != table.end() && it->key == key; ++it) {
          const ModResolution::Plugin* previous = s.current_plugin;
          s.current_plugin = it->plugin;

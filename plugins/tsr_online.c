@@ -43,7 +43,7 @@ extern void psx_dispatch_call(struct CPUState* cpu, uint32_t addr, uint32_t retu
 #define CONNECT_MS     15000         /* join: give up when the host does not answer */
 #define MAGIC          0x52535354u   /* "TSSR" */
 #define BEACON_MAGIC   0x42535354u   /* "TSSB" */
-#define VERSION        12u
+#define VERSION        13u
 
 enum { ROLE_NONE, ROLE_HOST, ROLE_JOIN };
 enum { ST_OFF, ST_WAIT, ST_PING, ST_SAVE, ST_SEND, ST_RELOAD, ST_LOAD, ST_PLAY, ST_DEAD };
@@ -495,7 +495,7 @@ extern int g_tsr_widescreen_on, g_tsr_files_on, g_tsr_memcard_on;
 static char s_mismatch[32];   /* the option the other PC has otherwise */
 static void game_settings(char* out, size_t cap) {
     static const struct { const char* label; const char* id; } opts[] = {
-        { "FRAME RATE", "frame_rate" }, { "CPU OVERCLOCK", "cpu_overclock" },
+        { "CPU OVERCLOCK", "cpu_overclock" },
         { "TRACK DETAIL", "track_detail" }, { "POLYGON POOL", "polygon_pool" },
         { "MUSIC CHANGE", "music_change" },
     };
@@ -2657,13 +2657,161 @@ static void sketch_move_packet(uint32_t p, uint32_t words, int dx, int dy) {
     }
     #undef SK_MOVE
 }
+/* Every vertex of one packet: box (x0 y0 x1 y1) gathered when pct < 0,
+ * else scaled by pct % about (cx, cy) (filled rectangles' sizes too). */
+static void sketch_scale_packet(uint32_t p, uint32_t words, int cx, int cy, int pct, int* box) {
+    uint32_t i = 0;
+    #define SK_XF(k) do { if ((k) < words) { const uint32_t a = p + 4u * (k); const uint32_t w = psx_mod_read_word(a); \
+        const int x = (int16_t)(w & 0xFFFFu), y = (int16_t)(w >> 16); \
+        if (pct < 0) { if (x < box[0]) box[0] = x; if (y < box[1]) box[1] = y; if (x > box[2]) box[2] = x; if (y > box[3]) box[3] = y; } \
+        else { const int nx = cx + (x - cx) * pct / 100, ny = cy + (y - cy) * pct / 100; \
+               psx_mod_write_word(a, ((uint32_t)(uint16_t)ny << 16) | (uint16_t)nx); } } } while (0)
+    while (i < words) {
+        const uint32_t op = psx_mod_read_word(p + 4u * i) >> 24;
+        if (op >= 0x20u && op < 0x40u) {
+            const int gour = (op & 0x10u) != 0, quad = (op & 0x08u) != 0, tex = (op & 0x04u) != 0;
+            const uint32_t n = quad ? 4u : 3u;
+            uint32_t k = i + 1u;
+            for (uint32_t v = 0; v < n; ++v) {
+                if (gour && v) k++;
+                SK_XF(k);
+                k += 1u + (tex ? 1u : 0u);
+            }
+            i = k;
+        } else if (op >= 0x40u && op < 0x60u) {
+            const int gour = (op & 0x10u) != 0, poly = (op & 0x08u) != 0;
+            uint32_t k = i + 1u;
+            for (uint32_t v = 0; k < words; ++v) {
+                if (gour && v) {
+                    if (poly && (psx_mod_read_word(p + 4u * k) & 0xF000F000u) == 0x50005000u) break;
+                    k++;
+                }
+                if (poly && (psx_mod_read_word(p + 4u * k) & 0xF000F000u) == 0x50005000u) break;
+                SK_XF(k);
+                k++;
+                if (!poly && v == 1u) break;
+            }
+            i = k + (poly ? 1u : 0u);
+        } else if (op >= 0x60u && op < 0x80u) {
+            SK_XF(i + 1u);
+            const int var = (op & 0x18u) == 0u, tex = (op & 0x04u) != 0;
+            if (var && !tex && pct >= 0 && i + 2u < words) {   /* a filled rectangle's size */
+                const uint32_t a = p + 4u * (i + 2u), wh = psx_mod_read_word(a);
+                const uint32_t w = (wh & 0xFFFFu) * (uint32_t)pct / 100u, h = (wh >> 16) * (uint32_t)pct / 100u;
+                psx_mod_write_word(a, (h << 16) | w);
+            }
+            i += 2u + (tex ? 1u : 0u) + (var ? 1u : 0u);
+        } else {
+            i++;
+        }
+    }
+    #undef SK_XF
+}
+/* the launcher's size for the wrong-way sign (%), read once a frame */
+static int sketch_pct(void) {
+    static uint32_t s_at = 0xFFFFFFFFu;
+    static int s_pct = 100;
+    if (s_at != s_xp_flips) {
+        char v[16];
+        s_pct = psx_mod_option_value("toystoryracer.widescreen", "widescreen", "sketch_size", v, sizeof v) ? atoi(v) : 100;
+        if (s_pct < 25 || s_pct > 100) s_pct = 100;
+        s_at = s_xp_flips;
+    }
+    return s_pct;
+}
+/* A textured rectangle (the sign's frame: a 112x52 sprite) cannot change
+ * size: each becomes a packet of no-ops linked to a POLY_FT4 of the same
+ * picture, written after the frame's packets (its texture page from the
+ * DR_TPAGE drawn before it: the next one in the buffer, AddPrim puts packets
+ * in front). */
+static void sketch_sprites_to_quads(uint32_t start) {
+    const uint32_t end = psx_mod_read_word(SKETCH_PRIM), limit = psx_mod_read_word(0x800A9DF8u);
+    uint32_t cur = end;
+    for (uint32_t p = start; p < end;) {
+        const uint32_t tag = psx_mod_read_word(p), len = tag >> 24;
+        const uint32_t op = len ? psx_mod_read_word(p + 4u) >> 24 : 0u;
+        if (len >= 3u && op >= 0x64u && op < 0x80u && (op & 0x04u) && (op & 0x18u) != 0x08u) {
+            int w = 8, h = 8;
+            if ((op & 0x18u) == 0u) {
+                if (len < 4u) { p += 4u + 4u * len; continue; }
+                const uint32_t wh = psx_mod_read_word(p + 16u);
+                w = (int)(wh & 0x3FFu); h = (int)((wh >> 16) & 0x1FFu);
+            } else if ((op & 0x18u) == 0x18u) w = h = 16;
+            uint32_t page = 0xFFFFFFFFu;   /* the next DR_TPAGE */
+            for (uint32_t q = p + 4u + 4u * len; q < end && page == 0xFFFFFFFFu;) {
+                const uint32_t t = psx_mod_read_word(q), l = t >> 24;
+                for (uint32_t k = 0; k < l; ++k) {
+                    const uint32_t wv = psx_mod_read_word(q + 4u + 4u * k);
+                    if ((wv >> 24) == 0xE1u) { page = wv & 0x1FFu; break; }
+                }
+                q += 4u + 4u * l;
+            }
+            if (page == 0xFFFFFFFFu || w <= 0 || h <= 0 || cur + 40u > limit) { p += 4u + 4u * len; continue; }
+            const uint32_t c = psx_mod_read_word(p + 4u), xy = psx_mod_read_word(p + 8u), cuv = psx_mod_read_word(p + 12u);
+            const int x = (int16_t)(xy & 0xFFFFu), y = (int16_t)(xy >> 16);
+            const uint32_t u = cuv & 0xFFu, v = (cuv >> 8) & 0xFFu, clut = cuv >> 16;
+            uint32_t u1 = u + (uint32_t)w, v1 = v + (uint32_t)h;
+            if (u1 > 0xFFu) u1 = 0xFFu;
+            if (v1 > 0xFFu) v1 = 0xFFu;
+            #define SK_XY(X, Y) (((uint32_t)(uint16_t)(Y) << 16) | (uint16_t)(X))
+            psx_mod_write_word(cur, (9u << 24) | (tag & 0x00FFFFFFu));
+            psx_mod_write_word(cur + 4u, ((0x2Cu | (op & 0x03u)) << 24) | (c & 0x00FFFFFFu));
+            psx_mod_write_word(cur + 8u, SK_XY(x, y));
+            psx_mod_write_word(cur + 12u, (clut << 16) | (v << 8) | u);
+            psx_mod_write_word(cur + 16u, SK_XY(x + w, y));
+            psx_mod_write_word(cur + 20u, (page << 16) | (v << 8) | u1);
+            psx_mod_write_word(cur + 24u, SK_XY(x, y + h));
+            psx_mod_write_word(cur + 28u, (v1 << 8) | u);
+            psx_mod_write_word(cur + 32u, SK_XY(x + w, y + h));
+            psx_mod_write_word(cur + 36u, (v1 << 8) | u1);
+            #undef SK_XY
+            /* the sprite's words become GPU no-ops (its length kept: the
+             * packets are walked by it), its link on to the quad */
+            for (uint32_t k = 1; k <= len; ++k) psx_mod_write_word(p + 4u * k, 0);
+            psx_mod_write_word(p, (len << 24) | (cur & 0x00FFFFFFu));
+            cur += 40u;
+        }
+        p += 4u + 4u * len;
+    }
+    if (cur != end) psx_mod_write_word(SKETCH_PRIM, cur);
+}
+static void sketch_resize(uint32_t start) {
+    const int pct = sketch_pct();
+    if (pct >= 100) return;
+    {
+        const uint32_t e = psx_mod_read_word(SKETCH_PRIM);
+        if (e <= start || e - start > 0x4000u) return;
+    }
+    sketch_sprites_to_quads(start);
+    const uint32_t end = psx_mod_read_word(SKETCH_PRIM);
+    if (end <= start || end - start > 0x4000u) return;
+    int box[4] = { 32767, 32767, -32768, -32768 };
+    for (uint32_t p = start; p < end;) {
+        const uint32_t tag = psx_mod_read_word(p);
+        sketch_scale_packet(p + 4u, tag >> 24, 0, 0, -1, box);
+        p += 4u + 4u * (tag >> 24);
+    }
+    if (box[2] < box[0]) return;
+    const int cx = (box[0] + box[2]) / 2, cy = (box[1] + box[3]) / 2;
+    for (uint32_t p = start; p < end;) {
+        const uint32_t tag = psx_mod_read_word(p);
+        sketch_scale_packet(p + 4u, tag >> 24, cx, cy, pct, NULL);
+        p += 4u + 4u * (tag >> 24);
+    }
+}
 static int s_quad_hud;   /* the local quarters' HUD being drawn (below) */
+static int s_sketch_extra = -1;
+static int8_t s_sign[2];          /* players 3-4's wrong-way signs (kart+806, +686: below) */
+static uint16_t s_sign_dir[2];
+static int s_sign_ok[2];
+static int xp_half_h(void);   /* players 3-4's sketch being drawn (as player 2's): its quarter */
 static int s_quad;       /* this frame's views are quarters (below) */
 static int xp_reveal(void);
 static void sketch_flush(void) {
     const int kart = s_sketch_kart;
     s_sketch_kart = -1;
     if (kart < 0) return;
+    sketch_resize(s_sketch_start);   /* its size first, about its own centre */
     if (s_quad_hud) {
         /* local quarters: each player's slides in at its quarter's outer
          * edge (the 4:3 frame's edge, where the two-player layout has it, is
@@ -2672,8 +2820,16 @@ static void sketch_flush(void) {
         const uint32_t end = psx_mod_read_word(SKETCH_PRIM);
         if (kart > 1 || end <= s_sketch_start || end - s_sketch_start > 0x4000u) return;
         const int m = xp_reveal();
-        const int dx = kart == 0 ? -m : m;
-        const int dy = kart == 0 ? 0 : (int16_t)psx_mod_read_half(0x800A958Eu) - (int16_t)psx_mod_read_half(0x800A9592u);
+        int dx = kart == 0 ? -m : m;
+        int dy = kart == 0 ? 0 : (int16_t)psx_mod_read_half(0x800A958Eu) - (int16_t)psx_mod_read_half(0x800A9592u);
+        if (s_sketch_extra >= 0) {
+            /* players 3-4's, drawn as player 2's (x a + 383, player 2's row):
+             * at their quarter's outer edge, in the bottom row */
+            const int q = s_sketch_extra;
+            const int a = (50 - (int)(int8_t)psx_mod_read_byte(s_sketch_kart_addr + 806u)) * 256 / 50;
+            dx = (q & 1) ? m : (128 - a - m) - (a + 383);
+            dy += (q >> 1) ? xp_half_h() : 0;
+        }
         for (uint32_t p = s_sketch_start; p < end;) {
             const uint32_t tag = psx_mod_read_word(p);
             sketch_move_packet(p + 4u, tag >> 24, dx, dy);
@@ -2710,7 +2866,7 @@ static void sketch_flush(void) {
 }
 static void sketch_hook(struct CPUState* cpu, uint32_t address) {
     sketch_flush();
-    if (address != SKETCH_FN || (tsr_online_local_view() < 0 && !s_quad_hud && !s_quad)) return;
+    if (address != SKETCH_FN || (tsr_online_local_view() < 0 && !s_quad_hud && !s_quad && sketch_pct() >= 100)) return;
     const uint32_t kart = cpu->gpr[4];
     if (kart < 0x800C1478u || (kart - 0x800C1478u) % 812u) return;   /* the karts */
     s_sketch_kart = (int)(int8_t)psx_mod_read_byte(kart + 0x90u);
@@ -3020,10 +3176,19 @@ static int xp_quad_wanted(void) {
 }
 
 /* player p's quarter (0 top left, 1 top right, 2 bottom left, 3 bottom right) */
+/* three players: player 3's quarter bottom left or (option) bottom right */
+static int xp_p3_right(void) {
+    static uint32_t s_at = 0xFFFFFFFFu;
+    static int s_right;
+    if (s_at != s_xp_flips) {   /* read once a frame */
+        char v[16];
+        s_right = psx_mod_option_value("toystoryracer.widescreen", "widescreen", "three_players_side", v, sizeof v) && strcmp(v, "right") == 0;
+        s_at = s_xp_flips;
+    }
+    return s_right;
+}
 static int xp_quarter(int p) {
-    static int right = -1;
-    if (right < 0) right = env_on("TSR_QUAD_P3_RIGHT");
-    if (p == 2 && xp_players() == 1 && right) return 3;
+    if (p == 2 && xp_players() == 1 && xp_p3_right()) return 3;
     return p;
 }
 
@@ -3144,7 +3309,7 @@ static void xp_draw_seq_hook(struct CPUState* cpu, uint32_t address) {
         const uint32_t state = psx_mod_read_word(0x800AA00Cu);
         const int start = state != s_state || !was;
         s_state = state;
-        if (start) for (int i = 0; i < 2; ++i) s_quad_marks_ok[i] = 0;   /* a new race: theirs anew */
+        if (start) for (int i = 0; i < 2; ++i) s_quad_marks_ok[i] = s_sign_ok[i] = 0;   /* a new race: theirs anew */
         for (int v = 0; v < 2; ++v) {
             const int8_t kind = (int8_t)psx_mod_read_byte(0x800A9D3Cu + (uint32_t)v);
             if (start || (s_kind[v] == -1 && kind != -1)) xp_spread_main(v);
@@ -3420,6 +3585,64 @@ static int xp_quad_pass(struct CPUState* cpu, void* user) {
     return 1;
 }
 
+/* Three players: the bar across the middle (the rope, the faces sliding on
+ * it, the flags with the laps and places), drawn by the widescreen plugin's
+ * bar code, goes the same size to the middle of the free bottom quarter in
+ * the quarters' HUD, and off the screen in the game's own frame under them
+ * (paused too). */
+int tsr_quad_bar_offset(int* dx, int* dy, int* from_left) {
+    if (!s_quad || xp_players() != 1) return 0;
+    int x = 0, y = 640;   /* below the screen (within the GPU's 11-bit coordinates) */
+    if (from_left) *from_left = 0;
+    if (s_quad_hud) {
+        /* the free quarter on the left: the bar slides in from the left */
+        if (from_left) *from_left = xp_quarter(2) == 3;
+        int16_t r[8];
+        xp_quarter_rect(xp_quarter(2) == 2 ? 3 : 2, r);
+        x = r[4] - 256; y = r[5] - xp_half_h();
+    }
+    if (dx) *dx = x;
+    if (dy) *dy = y;
+    return 1;
+}
+
+/* Players 3-4's Etch A Sketch (the wrong-way sign, sliding in by kart+806):
+ * the HUD draws players 1-2's only (0x8003BADC, under the same conditions as
+ * here), and only their karts' sign is worked out (0x8007EDA8 from the kart
+ * update 0x80073xxx, for the views' karts). Here, in the sandbox, each frame:
+ * the kart's sign (+806, +686 the arrow's smoothed direction) from our copy,
+ * worked out, kept; then drawn as player 2's (kart+0x90 = 1, camera 1 = its
+ * own quarter's camera, which the arrow turns by) and moved. */
+#define XP_SIGN_FN 0x8007EDA8u
+static void xp_quad_sketches(struct CPUState* cpu) {
+    if (!psx_mod_read_byte(0x800A958Bu) || psx_mod_read_byte(0x800A97E9u) || psx_mod_read_half(0x800A9C60u) ||
+        !psx_mod_read_byte(0x800A9E90u) || psx_mod_read_word(0x800AA00Cu) - 18u < 2u)
+        return;
+    int drawn = 1;   /* 0x8003BA50: the race over, only while the results wait */
+    if (psx_mod_read_byte(0x800A97E8u)) {
+        const int16_t w = (int16_t)psx_mod_read_half(0x800A9CF2u);
+        drawn = w == 0 || (w == 1 && (int32_t)psx_mod_read_word(0x800A97A0u) < 50);
+    }
+    if (!drawn) return;
+    for (int p = 2; p < 2 + xp_players() && p < (int)psx_mod_read_byte(XP_KART_COUNT); ++p) {
+        const uint32_t kart = XP_KARTS + (uint32_t)p * XP_KART_STRIDE;
+        const int slot = p - 2;
+        if (!s_sign_ok[slot]) { s_sign[slot] = 0; s_sign_dir[slot] = psx_mod_read_half(kart + 686u); s_sign_ok[slot] = 1; }
+        psx_mod_write_byte(kart + 806u, (uint8_t)s_sign[slot]);
+        psx_mod_write_half(kart + 686u, s_sign_dir[slot]);
+        xp_call(cpu, XP_SIGN_FN, kart, 0, 0);
+        s_sign[slot] = (int8_t)psx_mod_read_byte(kart + 806u);
+        s_sign_dir[slot] = psx_mod_read_half(kart + 686u);
+        if (!s_sign[slot] || psx_mod_read_byte(kart + 790u) || !s_quad_cam_ok[slot]) continue;
+        for (uint32_t i = 0; i < XP_CAM_SIZE; ++i) psx_mod_write_byte(XP_CAMS + XP_CAM_SIZE + i, s_quad_cam[p - 2][i]);
+        psx_mod_write_byte(kart + 0x90u, 1);
+        s_sketch_extra = xp_quarter(p);
+        xp_call(cpu, SKETCH_FN, kart, 0, 0);
+        sketch_flush();
+        s_sketch_extra = -1;
+    }
+}
+
 /* In the sandbox, after the quarters: the game's HUD again on top (the bar
  * across the middle, the players' parts next to it, which the bottom
  * quarters covered; its bar draws every player's face, players 3-4's too:
@@ -3440,7 +3663,25 @@ static int xp_quad_hud_pass(struct CPUState* cpu, void* user) {
     xp_call(cpu, XP_FULL_ENV_FN, 0, 0, 0);
     xp_call(cpu, XP_HUD_FN, 0, 0, 0);
     sketch_flush();
+    xp_quad_sketches(cpu);
     s_quad_hud = 0;
+    {   /* the vertical divider between the left and right quarters, like the
+         * game's horizontal one (a black 4-pixel rectangle), at the end of
+         * the ordering table: drawn first, under the HUD. Its packet sits at
+         * the very end of the primitive buffer, where the game's own packets
+         * (and the widescreen plugin's marks on them: PAUSA is moved to the
+         * right edge) never are. */
+        const uint32_t p = psx_mod_read_word(0x800A9DF8u) - 16u, ot = buf + 0x2340u;
+        if (psx_mod_read_word(XP_PRIM_PTR) <= p) {
+            psx_mod_write_word(p + 4u, 0x60000000u);
+            psx_mod_write_word(p + 8u, 254u);
+            psx_mod_write_word(p + 12u, ((uint32_t)(2 * xp_half_h()) << 16) | 4u);
+            const uint32_t ott = psx_mod_read_word(ot);
+            psx_mod_write_word(p, (3u << 24) | (ott & 0x00FFFFFFu));
+            psx_mod_write_word(ot, (ott & 0xFF000000u) | (p & 0x00FFFFFFu));
+            psx_mod_tag_hud_primitive(p, 0);
+        }
+    }
     s_xp_drawing = 1;
     psx_mod_write_word(0x1F801814u, 0x04000002u);
     psx_mod_write_word(0x1F8010A0u, (buf + 0x2340u) & 0xFFFFFFu);

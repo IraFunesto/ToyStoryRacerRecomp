@@ -113,3 +113,15 @@ if(TARGET psx-runtime-pgxp)
         target_link_libraries(psx-runtime-pgxp PRIVATE ws2_32 iphlpapi)
     endif()
 endif()
+
+# The launcher's texts follow the game's language (launcher/launcher_i18n.cpp,
+# six languages) in place of recomp-ui's one built-in language.
+foreach(_tsr_t psx-runtime psx-runtime-pgxp)
+    if(TARGET ${_tsr_t})
+        get_target_property(_tsr_srcs ${_tsr_t} SOURCES)
+        list(FILTER _tsr_srcs EXCLUDE REGEX "common/launcher_i18n\\.cpp$")
+        set_property(TARGET ${_tsr_t} PROPERTY SOURCES ${_tsr_srcs})
+        target_sources(${_tsr_t} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/launcher/launcher_i18n.cpp")
+        target_include_directories(${_tsr_t} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/launcher")
+    endif()
+endforeach()

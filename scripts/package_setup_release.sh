@@ -54,6 +54,11 @@ fi
 if [[ -d "${ROOT}/plugins" ]]; then
   EXTRA_PROJECT+=(--project-dir plugins)
 fi
+# launcher/: the launcher's texts in six languages (CMakeLists.txt compiles
+# launcher_i18n.cpp in place of recomp-ui's).
+if [[ -d "${ROOT}/launcher" ]]; then
+  EXTRA_PROJECT+=(--project-dir launcher)
+fi
 # Preloaded mod packages (mods/preloaded/packages/<id>). The activation plugin
 # above is compiled in, but selects itself through these marker files; without
 # them the mod is built and never enabled.

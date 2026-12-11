@@ -1,0 +1,500 @@
+# Translations of the mod manifest texts, applied by tools/apply_manifest_i18n.py.
+# A block: the English text on its line, then "it: ", "fr: ", "de: ", "es: ", "nl: "
+# lines. Blank line between blocks. Each text must stay under 512 bytes (UTF-8).
+
+Display
+it: Video
+fr: Affichage
+de: Anzeige
+es: Pantalla
+nl: Beeld
+
+Fixes
+it: Correzioni
+fr: Corrections
+de: Korrekturen
+es: Correcciones
+nl: Verbeteringen
+
+Version
+it: Versione
+fr: Version
+de: Version
+es: Versión
+nl: Versie
+
+Widescreen
+it: Widescreen
+fr: Écran large
+de: Breitbild
+es: Panorámico
+nl: Breedbeeld
+
+Online play
+it: Gioco online
+fr: Jeu en ligne
+de: Online-Spiel
+es: Juego en línea
+nl: Online spelen
+
+Track data fix
+it: Correzione dati piste
+fr: Correction des données des pistes
+de: Streckendaten-Korrektur
+es: Corrección de datos de pistas
+nl: Correctie baangegevens
+
+Quick start
+it: Avvio rapido
+fr: Démarrage rapide
+de: Schnellstart
+es: Inicio rápido
+nl: Snelle start
+
+Instant loading
+it: Caricamenti istantanei
+fr: Chargements instantanés
+de: Sofortiges Laden
+es: Carga instantánea
+nl: Direct laden
+
+Instant memory card
+it: Memory card istantanea
+fr: Carte mémoire instantanée
+de: Sofortige Memory Card
+es: Memory Card instantánea
+nl: Directe geheugenkaart
+
+Set up another disc
+it: Configura un altro disco
+fr: Installer un autre disque
+de: Weitere Disc einrichten
+es: Configurar otro disco
+nl: Andere schijf instellen
+
+No
+it: No
+fr: Non
+de: Nein
+es: No
+nl: Nee
+
+At the next Play
+it: Al prossimo Gioca
+fr: Au prochain Jouer
+de: Beim nächsten Spielen
+es: En el próximo Jugar
+nl: Bij de volgende Spelen
+
+Logo videos
+it: Video dei loghi
+fr: Vidéos des logos
+de: Logo-Videos
+es: Vídeos de logotipos
+nl: Logovideo's
+
+Skip
+it: Salta
+fr: Passer
+de: Überspringen
+es: Omitir
+nl: Overslaan
+
+Show
+it: Mostra
+fr: Afficher
+de: Zeigen
+es: Mostrar
+nl: Tonen
+
+Language
+it: Lingua
+fr: Langue
+de: Sprache
+es: Idioma
+nl: Taal
+
+Ask
+it: Chiedi
+fr: Demander
+de: Fragen
+es: Preguntar
+nl: Vragen
+
+Aspect ratio
+it: Proporzioni
+fr: Format d'image
+de: Seitenverhältnis
+es: Relación de aspecto
+nl: Beeldverhouding
+
+Fit to window
+it: Adatta alla finestra
+fr: Adapter à la fenêtre
+de: An Fenster anpassen
+es: Ajustar a la ventana
+nl: Aan venster aanpassen
+
+VSync on high-refresh monitors
+it: VSync sui monitor ad alta frequenza
+fr: VSync sur les écrans à haute fréquence
+de: VSync auf Monitoren mit hoher Bildrate
+es: VSync en monitores de alta frecuencia
+nl: VSync op monitoren met hoge verversing
+
+On
+it: Attivato
+fr: Activé
+de: An
+es: Activado
+nl: Aan
+
+Off
+it: Disattivato
+fr: Désactivé
+de: Aus
+es: Desactivado
+nl: Uit
+
+HUD size
+it: Dimensione HUD
+fr: Taille du HUD
+de: HUD-Größe
+es: Tamaño del HUD
+nl: HUD-grootte
+
+CPU overclock
+it: Overclock CPU
+fr: Overclocking du CPU
+de: CPU-Übertaktung
+es: Overclock de CPU
+nl: CPU-overklokken
+
+Off (100%)
+it: Disattivato (100%)
+fr: Désactivé (100%)
+de: Aus (100%)
+es: Desactivado (100%)
+nl: Uit (100%)
+
+Track draw distance
+it: Distanza di visuale della pista
+fr: Distance d'affichage de la piste
+de: Sichtweite der Strecke
+es: Distancia de dibujado de la pista
+nl: Zichtafstand van de baan
+
+Original
+it: Originale
+fr: D'origine
+de: Original
+es: Original
+nl: Origineel
+
+Extended
+it: Estesa
+fr: Étendue
+de: Erweitert
+es: Ampliada
+nl: Uitgebreid
+
+Full
+it: Completa
+fr: Complète
+de: Vollständig
+es: Completa
+nl: Volledig
+
+Near-polygon pool (experimental)
+it: Riserva poligoni vicini (sperimentale)
+fr: Réserve de polygones proches (expérimental)
+de: Vorrat naher Polygone (experimentell)
+es: Reserva de polígonos cercanos (experimental)
+nl: Voorraad nabije polygonen (experimenteel)
+
+Standard (2300)
+it: Standard (2300)
+fr: Standard (2300)
+de: Standard (2300)
+es: Estándar (2300)
+nl: Standaard (2300)
+
+Expanded (4600, 8 MB RAM)
+it: Ampliata (4600, 8 MB di RAM)
+fr: Étendue (4600, 8 Mo de RAM)
+de: Erweitert (4600, 8 MB RAM)
+es: Ampliada (4600, 8 MB de RAM)
+nl: Uitgebreid (4600, 8 MB RAM)
+
+Frame smoothing
+it: Fluidità dei fotogrammi
+fr: Lissage des images
+de: Bildglättung
+es: Suavizado de fotogramas
+nl: Beeldverzachting
+
+Blend
+it: Fusione
+fr: Fondu
+de: Überblenden
+es: Fundido
+nl: Mengen
+
+Music change hitch fix
+it: Correzione scatto al cambio musica
+fr: Correction de l'à-coup au changement de musique
+de: Ruckler beim Musikwechsel beheben
+es: Corrección del tirón al cambiar la música
+nl: Hapering bij muziekwissel verhelpen
+
+Smooth
+it: Fluido
+fr: Fluide
+de: Flüssig
+es: Fluido
+nl: Vloeiend
+
+Three players on one PC: player 3's view
+it: Tre giocatori su un PC: visuale del giocatore 3
+fr: Trois joueurs sur un PC : vue du joueur 3
+de: Drei Spieler an einem PC: Ansicht von Spieler 3
+es: Tres jugadores en un PC: vista del jugador 3
+nl: Drie spelers op één pc: beeld van speler 3
+
+Bottom left
+it: In basso a sinistra
+fr: En bas à gauche
+de: Unten links
+es: Abajo a la izquierda
+nl: Linksonder
+
+Bottom right
+it: In basso a destra
+fr: En bas à droite
+de: Unten rechts
+es: Abajo a la derecha
+nl: Rechtsonder
+
+Wrong-way sign (Etch A Sketch) size
+it: Dimensione del cartello contromano (Etch A Sketch)
+fr: Taille du panneau sens inverse (Etch A Sketch)
+de: Größe des Falschfahrer-Schilds (Etch A Sketch)
+es: Tamaño del aviso de sentido contrario (Etch A Sketch)
+nl: Grootte van het spookrijdersbord (Etch A Sketch)
+
+100% (original)
+it: 100% (originale)
+fr: 100% (d'origine)
+de: 100% (Original)
+es: 100% (original)
+nl: 100% (origineel)
+
+Race progress bar position
+it: Posizione della barra di avanzamento
+fr: Position de la barre de progression
+de: Position der Fortschrittsleiste
+es: Posición de la barra de progreso
+nl: Positie van de voortgangsbalk
+
+Lower
+it: Più in basso
+fr: Plus bas
+de: Tiefer
+es: Más abajo
+nl: Lager
+
+Online: response to your buttons
+it: Online: risposta ai tuoi tasti
+fr: En ligne : réponse à vos boutons
+de: Online: Reaktion auf deine Tasten
+es: En línea: respuesta a tus botones
+nl: Online: reactie op je knoppen
+
+Wait for the other player
+it: Attendi l'altro giocatore
+fr: Attendre l'autre joueur
+de: Auf den anderen Spieler warten
+es: Esperar al otro jugador
+nl: Wachten op de andere speler
+
+Immediate (rollback, experimental)
+it: Immediata (rollback, sperimentale)
+fr: Immédiate (rollback, expérimental)
+de: Sofort (Rollback, experimentell)
+es: Inmediata (rollback, experimental)
+nl: Direct (rollback, experimenteel)
+
+PAL 50 Hz (Europe) or NTSC 60 Hz (USA). Each needs its own disc set up in the launcher.
+it: PAL 50 Hz (Europa) o NTSC 60 Hz (USA). Ognuna richiede il proprio disco configurato nel launcher.
+fr: PAL 50 Hz (Europe) ou NTSC 60 Hz (USA). Chacune demande son propre disque installé dans le lanceur.
+de: PAL 50 Hz (Europa) oder NTSC 60 Hz (USA). Jede braucht ihre eigene, im Launcher eingerichtete Disc.
+es: PAL 50 Hz (Europa) o NTSC 60 Hz (EE. UU.). Cada una necesita su propio disco configurado en el lanzador.
+nl: PAL 50 Hz (Europa) of NTSC 60 Hz (VS). Elk heeft een eigen schijf nodig die in de launcher is ingesteld.
+
+PAL 50 Hz: the European program (the Es, It, Nl disc, else the Fr, De disc). NTSC 60 Hz: the American program (the USA disc), with races at 60 frames per second. Play starts the chosen one with these settings, mod options and memory cards; a version whose disc is not set up yet opens the disc setup. Texts and voices follow the Quick start language in every version.
+it: PAL 50 Hz: il programma europeo (il disco Es, It, Nl, altrimenti quello Fr, De). NTSC 60 Hz: il programma americano (il disco USA), con gare a 60 fotogrammi al secondo. Gioca avvia quella scelta con queste impostazioni, opzioni mod e memory card; una versione il cui disco non è ancora configurato apre la configurazione del disco. Testi e voci seguono la lingua di Avvio rapido in ogni versione.
+fr: PAL 50 Hz : le programme européen (le disque Es, It, Nl, sinon le Fr, De). NTSC 60 Hz : le programme américain (le disque USA), avec des courses à 60 images par seconde. Jouer lance celle choisie avec ces réglages, options de mods et cartes mémoire ; une version dont le disque n'est pas installé ouvre l'installation du disque. Textes et voix suivent la langue du Démarrage rapide.
+de: PAL 50 Hz: das europäische Programm (die Es-, It-, Nl-Disc, sonst die Fr-, De-Disc). NTSC 60 Hz: das amerikanische Programm (die USA-Disc), mit Rennen in 60 Bildern pro Sekunde. Spielen startet die gewählte mit diesen Einstellungen, Mod-Optionen und Memory Cards; ohne eingerichtete Disc öffnet sich die Disc-Einrichtung. Texte und Stimmen folgen der Schnellstart-Sprache.
+es: PAL 50 Hz: el programa europeo (el disco Es, It, Nl, si no el Fr, De). NTSC 60 Hz: el programa americano (el disco USA), con carreras a 60 fotogramas por segundo. Jugar inicia la elegida con estos ajustes, opciones de mods y Memory Cards; una versión cuyo disco aún no está configurado abre la configuración del disco. Textos y voces siguen el idioma de Inicio rápido.
+nl: PAL 50 Hz: het Europese programma (de Es-, It-, Nl-schijf, anders de Fr-, De-schijf). NTSC 60 Hz: het Amerikaanse programma (de USA-schijf), met races op 60 beelden per seconde. Spelen start de gekozen versie met deze instellingen, modopties en geheugenkaarten; zonder ingestelde schijf opent de schijfinstelling. Teksten en stemmen volgen de taal van Snelle start.
+
+At the next Play the disc setup opens instead of the game: select another of your discs (the European Es, It, Nl, the USA or the European Fr, De disc) and Generate & rebuild adds its version and its voices. Choosing a Version whose disc is not set up opens it too.
+it: Al prossimo Gioca si apre la configurazione del disco invece del gioco: seleziona un altro dei tuoi dischi (l'europeo Es, It, Nl, l'USA o l'europeo Fr, De) e Generate & rebuild aggiunge la sua versione e le sue voci. Si apre anche scegliendo una Versione il cui disco non è configurato.
+fr: Au prochain Jouer, l'installation du disque s'ouvre à la place du jeu : choisissez un autre de vos disques (l'européen Es, It, Nl, l'USA ou l'européen Fr, De) et Generate & rebuild ajoute sa version et ses voix. Elle s'ouvre aussi en choisissant une Version dont le disque n'est pas installé.
+de: Beim nächsten Spielen öffnet sich statt des Spiels die Disc-Einrichtung: wähle eine weitere deiner Discs (die europäische Es, It, Nl, die USA- oder die europäische Fr, De) und Generate & rebuild fügt ihre Version und Stimmen hinzu. Auch die Wahl einer Version ohne eingerichtete Disc öffnet sie.
+es: En el próximo Jugar se abre la configuración del disco en lugar del juego: elige otro de tus discos (el europeo Es, It, Nl, el USA o el europeo Fr, De) y Generate & rebuild añade su versión y sus voces. También se abre al elegir una Versión cuyo disco no está configurado.
+nl: Bij de volgende Spelen opent de schijfinstelling in plaats van het spel: kies een andere schijf (de Europese Es, It, Nl, de USA of de Europese Fr, De) en Generate & rebuild voegt de versie en de stemmen toe. Ook een Versie kiezen waarvan de schijf niet is ingesteld opent haar.
+
+On by default. Renders a wider field of view instead of stretching the 4:3 picture, and carries the native scenery renderer, 50 fps races (60 in the American version) and the other options below. Videos stay 4:3.
+it: Attivo di base. Disegna un campo visivo più ampio invece di allargare l'immagine 4:3, e include il renderer nativo dello scenario, le gare a 50 fps (60 nella versione americana) e le altre opzioni qui sotto. I video restano in 4:3.
+fr: Actif par défaut. Affiche un champ de vision plus large au lieu d'étirer l'image 4:3, et comprend le rendu natif du décor, les courses à 50 i/s (60 dans la version américaine) et les autres options ci-dessous. Les vidéos restent en 4:3.
+de: Standardmäßig an. Zeigt ein breiteres Sichtfeld, statt das 4:3-Bild zu strecken, und enthält den nativen Kulissen-Renderer, Rennen mit 50 fps (60 in der amerikanischen Version) und die weiteren Optionen unten. Videos bleiben 4:3.
+es: Activado de serie. Muestra un campo de visión más amplio en lugar de estirar la imagen 4:3, e incluye el renderizador nativo del escenario, las carreras a 50 fps (60 en la versión americana) y las demás opciones de abajo. Los vídeos siguen en 4:3.
+nl: Standaard aan. Toont een breder gezichtsveld in plaats van het 4:3-beeld uit te rekken, met de eigen decorrenderer, races op 50 fps (60 in de Amerikaanse versie) en de andere opties hieronder. Video's blijven 4:3.
+
+Two players on two PCs, each with a full-screen view of their own kart. On the main menu press SELECT: Square hosts (the game waits on the two-player character select), Circle joins (a window lists the games found on LAN, Radmin or Hamachi, or takes an IP address and port). The host opens port 27450 (TCP and UDP) on the router unless both use a VPN such as Radmin. Both PCs need the same disc version and the same mod options that change the game (CPU overclock, track detail, polygon pool...).
+it: Due giocatori su due PC, ognuno a schermo intero sul proprio kart. Nel menu principale premi SELECT: Quadrato ospita (il gioco attende alla scelta personaggi a 2), Cerchio si unisce (elenca le partite su LAN, Radmin o Hamachi, o accetta IP e porta). Chi ospita apre la porta 27450 (TCP e UDP) sul router, salvo VPN come Radmin. Servono la stessa versione del disco e le stesse opzioni mod che cambiano il gioco (overclock, dettaglio piste, poligoni...).
+fr: Deux joueurs sur deux PC, chacun en plein écran sur son kart. Au menu principal, SELECT : Carré héberge (le jeu attend au choix des persos à 2), Rond rejoint (liste les parties sur LAN, Radmin ou Hamachi, ou prend IP et port). L'hôte ouvre le port 27450 (TCP et UDP) du routeur, sauf avec un VPN comme Radmin. Il faut la même version du disque et les mêmes options de mods qui changent le jeu (overclocking, détail des pistes, polygones...).
+de: Zwei Spieler an zwei PCs, jeder im Vollbild mit dem eigenen Kart. Im Hauptmenü SELECT: Quadrat hostet (das Spiel wartet bei der Figurenwahl für 2), Kreis tritt bei (listet Spiele in LAN, Radmin oder Hamachi, oder nimmt IP und Port). Der Host öffnet Port 27450 (TCP und UDP) am Router, außer mit VPN wie Radmin. Nötig sind gleiche Disc-Version und gleiche spielverändernde Mod-Optionen (Übertaktung, Streckendetail, Polygone...).
+es: Dos jugadores en dos PC, cada uno a pantalla completa con su kart. En el menú principal pulsa SELECT: Cuadrado crea (el juego espera en la selección de personajes a 2), Círculo se une (lista partidas en LAN, Radmin o Hamachi, o acepta IP y puerto). El anfitrión abre el puerto 27450 (TCP y UDP) del router, salvo con una VPN como Radmin. Hace falta la misma versión del disco y las mismas opciones de mods que cambian el juego (overclock, detalle, polígonos...).
+nl: Twee spelers op twee pc's, elk schermvullend met de eigen kart. Druk in het hoofdmenu op SELECT: Vierkant host (het spel wacht bij de personagekeuze voor 2), Cirkel doet mee (toont spellen op LAN, Radmin of Hamachi, of neemt IP en poort). De host opent poort 27450 (TCP en UDP) op de router, tenzij met een VPN zoals Radmin. Nodig: dezelfde schijfversie en dezelfde spelveranderende modopties (overklokken, baandetail, polygonen...).
+
+Repairs the track data of disc dumps with read errors: about 45 misread values in ten track files break textures and geometry on Skate Park, Pier, Car Lot, Cinema and Neighbourhood. Changes nothing on a clean dump.
+it: Ripara i dati delle piste nelle copie del disco con errori di lettura: circa 45 valori letti male in dieci file rovinano texture e geometria in Skate Park, Molo, Autosalone, Cinema e Quartiere. Non cambia nulla su una copia pulita.
+fr: Répare les données des pistes des copies de disque avec erreurs de lecture : environ 45 valeurs mal lues dans dix fichiers abîment textures et géométrie au Skate-park, à la Jetée, au Parking, au Cinéma et au Quartier. Ne change rien sur une copie propre.
+de: Repariert die Streckendaten von Disc-Abbildern mit Lesefehlern: etwa 45 falsch gelesene Werte in zehn Dateien zerstören Texturen und Geometrie in Skatepark, Pier, Autohaus, Kino und Nachbarschaft. Ändert nichts an einem sauberen Abbild.
+es: Repara los datos de las pistas de copias del disco con errores de lectura: unos 45 valores mal leídos en diez archivos rompen texturas y geometría en Skate Park, Muelle, Concesionario, Cine y Vecindario. No cambia nada en una copia limpia.
+nl: Herstelt de baangegevens van schijfkopieën met leesfouten: zo'n 45 verkeerd gelezen waarden in tien bestanden breken texturen en geometrie in Skatepark, Pier, Autohandel, Bioscoop en Buurt. Verandert niets aan een schone kopie.
+
+Starts the game without the logo videos, and optionally in a chosen language straight at the title screen.
+it: Avvia il gioco senza i video dei loghi e, se vuoi, in una lingua scelta direttamente alla schermata del titolo.
+fr: Lance le jeu sans les vidéos des logos et, au choix, dans une langue choisie directement à l'écran titre.
+de: Startet das Spiel ohne die Logo-Videos und auf Wunsch in einer gewählten Sprache direkt am Titelbild.
+es: Inicia el juego sin los vídeos de logotipos y, si quieres, en un idioma elegido directamente en la pantalla de título.
+nl: Start het spel zonder de logovideo's en desgewenst in een gekozen taal meteen bij het titelscherm.
+
+Skip: the game starts at the language choice, without the Activision, Disney Interactive and Traveller's Tales videos (the game's own path for skipping them). Show: the videos play as on the console.
+it: Salta: il gioco parte dalla scelta della lingua, senza i video di Activision, Disney Interactive e Traveller's Tales (la via del gioco stesso per saltarli). Mostra: i video partono come sulla console.
+fr: Passer : le jeu démarre au choix de la langue, sans les vidéos d'Activision, Disney Interactive et Traveller's Tales (le moyen du jeu lui-même pour les passer). Afficher : les vidéos passent comme sur la console.
+de: Überspringen: Das Spiel beginnt bei der Sprachwahl, ohne die Videos von Activision, Disney Interactive und Traveller's Tales (der spieleigene Weg, sie zu überspringen). Zeigen: Die Videos laufen wie auf der Konsole.
+es: Omitir: el juego empieza en la elección de idioma, sin los vídeos de Activision, Disney Interactive y Traveller's Tales (la vía del propio juego para saltarlos). Mostrar: los vídeos se ven como en la consola.
+nl: Overslaan: het spel begint bij de taalkeuze, zonder de video's van Activision, Disney Interactive en Traveller's Tales (de eigen manier van het spel om ze over te slaan). Tonen: de video's spelen zoals op de console.
+
+Ask: the game's own language choice. A language: the game uses it and starts at the title screen, also setting the launcher's language. The voices come from the discs installed: Italian, Spanish (in part) and Dutch from this disc, English from the American one, French and German from the European Fr, De one (otherwise English, else Italian).
+it: Chiedi: la scelta della lingua del gioco. Una lingua: il gioco la usa e parte dalla schermata del titolo; vale anche per il launcher. Le voci vengono dai dischi installati: italiano, spagnolo (in parte) e olandese da questo disco, inglese da quello americano, francese e tedesco dall'europeo Fr, De (altrimenti inglese, se no italiano).
+fr: Demander : le choix de langue du jeu. Une langue : le jeu l'utilise et démarre à l'écran titre ; elle vaut aussi pour le lanceur. Les voix viennent des disques installés : italien, espagnol (en partie) et néerlandais de ce disque, anglais de l'américain, français et allemand de l'européen Fr, De (sinon anglais, à défaut italien).
+de: Fragen: die Sprachwahl des Spiels. Eine Sprache: Das Spiel nutzt sie und startet am Titelbild; sie gilt auch für den Launcher. Die Stimmen kommen von den installierten Discs: Italienisch, Spanisch (teils) und Niederländisch von dieser, Englisch von der amerikanischen, Französisch und Deutsch von der europäischen Fr, De (sonst Englisch, ansonsten Italienisch).
+es: Preguntar: la elección de idioma del juego. Un idioma: el juego lo usa y empieza en la pantalla de título; vale también para el lanzador. Las voces vienen de los discos instalados: italiano, español (en parte) y neerlandés de este disco, inglés del americano, francés y alemán del europeo Fr, De (si no, inglés, y si no, italiano).
+nl: Vragen: de taalkeuze van het spel. Een taal: het spel gebruikt die en start bij het titelscherm; ook de launcher volgt haar. De stemmen komen van de geïnstalleerde schijven: Italiaans, Spaans (deels) en Nederlands van deze schijf, Engels van de Amerikaanse, Frans en Duits van de Europese Fr, De (anders Engels, anders Italiaans).
+
+Ask: the game's own language choice. A language: the game uses it and starts at the title screen, also setting the launcher's language. The voices come from the discs installed: French and German from this disc, English from the American one, Italian, Spanish (in part) and Dutch from the European Es, It, Nl one (otherwise English, else the disc's own).
+it: Chiedi: la scelta della lingua del gioco. Una lingua: il gioco la usa e parte dalla schermata del titolo; vale anche per il launcher. Le voci vengono dai dischi installati: francese e tedesco da questo disco, inglese da quello americano, italiano, spagnolo (in parte) e olandese dall'europeo Es, It, Nl (altrimenti inglese, se no quelle del disco).
+fr: Demander : le choix de langue du jeu. Une langue : le jeu l'utilise et démarre à l'écran titre ; elle vaut aussi pour le lanceur. Les voix viennent des disques installés : français et allemand de ce disque, anglais de l'américain, italien, espagnol (en partie) et néerlandais de l'européen Es, It, Nl (sinon anglais, à défaut celles du disque).
+de: Fragen: die Sprachwahl des Spiels. Eine Sprache: Das Spiel nutzt sie und startet am Titelbild; sie gilt auch für den Launcher. Die Stimmen kommen von den installierten Discs: Französisch und Deutsch von dieser, Englisch von der amerikanischen, Italienisch, Spanisch (teils) und Niederländisch von der europäischen Es, It, Nl (sonst Englisch, ansonsten die der Disc).
+es: Preguntar: la elección de idioma del juego. Un idioma: el juego lo usa y empieza en la pantalla de título; vale también para el lanzador. Las voces vienen de los discos instalados: francés y alemán de este disco, inglés del americano, italiano, español (en parte) y neerlandés del europeo Es, It, Nl (si no, inglés, y si no, las del disco).
+nl: Vragen: de taalkeuze van het spel. Een taal: het spel gebruikt die en start bij het titelscherm; ook de launcher volgt haar. De stemmen komen van de geïnstalleerde schijven: Frans en Duits van deze schijf, Engels van de Amerikaanse, Italiaans, Spaans (deels) en Nederlands van de Europese Es, It, Nl (anders Engels, anders die van de schijf).
+
+The language of texts and voices, and of the launcher. The voices come from the discs installed: English from this disc, Italian, Spanish (in part) and Dutch from the European Es, It, Nl one, French and German from the European Fr, De one; without them, English.
+it: La lingua di testi e voci, e del launcher. Le voci vengono dai dischi installati: inglese da questo disco, italiano, spagnolo (in parte) e olandese dall'europeo Es, It, Nl, francese e tedesco dall'europeo Fr, De; senza di essi, inglese.
+fr: La langue des textes et des voix, et du lanceur. Les voix viennent des disques installés : anglais de ce disque, italien, espagnol (en partie) et néerlandais de l'européen Es, It, Nl, français et allemand de l'européen Fr, De ; sans eux, anglais.
+de: Die Sprache von Texten und Stimmen sowie des Launchers. Die Stimmen kommen von den installierten Discs: Englisch von dieser, Italienisch, Spanisch (teils) und Niederländisch von der europäischen Es, It, Nl, Französisch und Deutsch von der europäischen Fr, De; ohne sie Englisch.
+es: El idioma de textos y voces, y del lanzador. Las voces vienen de los discos instalados: inglés de este disco, italiano, español (en parte) y neerlandés del europeo Es, It, Nl, francés y alemán del europeo Fr, De; sin ellos, inglés.
+nl: De taal van teksten en stemmen, en van de launcher. De stemmen komen van de geïnstalleerde schijven: Engels van deze schijf, Italiaans, Spaans (deels) en Nederlands van de Europese Es, It, Nl, Frans en Duits van de Europese Fr, De; zonder die, Engels.
+
+Every load is instant: the game's file loads are answered at once from the disc's extracted files (the tsr_data folder next to the game) instead of waiting for the emulated CD drive to seek and read. The music, the character voices and the videos still stream in real time, as on the console. The game receives exactly the same data either way.
+it: Ogni caricamento è istantaneo: i file richiesti dal gioco arrivano subito dai file estratti del disco (la cartella tsr_data accanto al gioco) invece di attendere che il lettore CD emulato cerchi e legga. Musica, voci dei personaggi e video scorrono ancora in tempo reale, come sulla console. Il gioco riceve esattamente gli stessi dati.
+fr: Chaque chargement est instantané : les fichiers demandés par le jeu arrivent aussitôt depuis les fichiers extraits du disque (le dossier tsr_data à côté du jeu) au lieu d'attendre que le lecteur CD émulé cherche et lise. Musique, voix et vidéos restent lues en temps réel, comme sur la console. Le jeu reçoit exactement les mêmes données.
+de: Jedes Laden geschieht sofort: Die Dateien des Spiels kommen direkt aus den entpackten Disc-Dateien (der Ordner tsr_data neben dem Spiel), statt auf das emulierte CD-Laufwerk zu warten. Musik, Figurenstimmen und Videos laufen weiter in Echtzeit wie auf der Konsole. Das Spiel erhält genau dieselben Daten.
+es: Cada carga es instantánea: los archivos que pide el juego llegan al momento desde los archivos extraídos del disco (la carpeta tsr_data junto al juego) en lugar de esperar a que la unidad de CD emulada busque y lea. La música, las voces y los vídeos siguen en tiempo real, como en la consola. El juego recibe exactamente los mismos datos.
+nl: Elk laden gaat direct: de bestanden van het spel komen meteen uit de uitgepakte schijfbestanden (de map tsr_data naast het spel) in plaats van te wachten op het geëmuleerde cd-station. Muziek, stemmen en video's lopen nog steeds in realtime, zoals op de console. Het spel krijgt precies dezelfde gegevens.
+
+Checking, loading and saving on the memory card are instant: the card's file operations are done at once on the card file (saves/card1.mcd) instead of through the emulated card, which moves one sector every two frames (about 7 seconds to check the card). The card file is written exactly as the console would write it.
+it: Controllo, caricamento e salvataggio sulla memory card sono istantanei: le operazioni avvengono subito sul file della card (saves/card1.mcd) invece che tramite la card emulata, che sposta un settore ogni due fotogrammi (circa 7 secondi per controllarla). Il file viene scritto esattamente come lo scriverebbe la console.
+fr: Vérification, chargement et sauvegarde sur la carte mémoire sont instantanés : les opérations se font aussitôt sur le fichier de la carte (saves/card1.mcd) au lieu de passer par la carte émulée, qui déplace un secteur toutes les deux images (environ 7 secondes pour la vérifier). Le fichier est écrit exactement comme par la console.
+de: Prüfen, Laden und Speichern auf der Memory Card geschehen sofort: Die Vorgänge laufen direkt auf der Kartendatei (saves/card1.mcd) statt über die emulierte Karte, die einen Sektor alle zwei Bilder bewegt (etwa 7 Sekunden zum Prüfen). Die Datei wird genau so geschrieben wie von der Konsole.
+es: Comprobar, cargar y guardar en la Memory Card es instantáneo: las operaciones se hacen al momento en el archivo de la tarjeta (saves/card1.mcd) en lugar de a través de la tarjeta emulada, que mueve un sector cada dos fotogramas (unos 7 segundos para comprobarla). El archivo se escribe tal como lo haría la consola.
+nl: Controleren, laden en opslaan op de geheugenkaart gaan direct: de bewerkingen gebeuren meteen op het kaartbestand (saves/card1.mcd) in plaats van via de geëmuleerde kaart, die één sector per twee beelden verplaatst (ongeveer 7 seconden om te controleren). Het bestand wordt precies zo geschreven als door de console.
+
+Fit follows the shape of the window, which first opens in the shape of your monitor. The other choices are fixed.
+it: Adatta segue la forma della finestra, che all'inizio si apre con la forma del monitor. Le altre scelte sono fisse.
+fr: Adapter suit la forme de la fenêtre, qui s'ouvre d'abord à la forme de votre écran. Les autres choix sont fixes.
+de: Anpassen folgt der Form des Fensters, das sich zuerst in der Form deines Monitors öffnet. Die anderen Werte sind fest.
+es: Ajustar sigue la forma de la ventana, que al principio se abre con la forma de tu monitor. Las demás opciones son fijas.
+nl: Aanpassen volgt de vorm van het venster, dat eerst opent in de vorm van je monitor. De andere keuzes zijn vast.
+
+Keeps vertical sync on when the monitor runs above 60 Hz (120/144/165 Hz), so fast motion does not tear. Game speed is unchanged. OpenGL renderer.
+it: Mantiene la sincronia verticale quando il monitor va oltre i 60 Hz (120/144/165 Hz), così i movimenti veloci non si strappano. La velocità del gioco non cambia. Renderer OpenGL.
+fr: Garde la synchro verticale quand l'écran dépasse 60 Hz (120/144/165 Hz), pour que les mouvements rapides ne se déchirent pas. La vitesse du jeu ne change pas. Rendu OpenGL.
+de: Hält VSync an, wenn der Monitor über 60 Hz läuft (120/144/165 Hz), damit schnelle Bewegungen nicht reißen. Die Spielgeschwindigkeit bleibt gleich. OpenGL-Renderer.
+es: Mantiene la sincronización vertical cuando el monitor supera los 60 Hz (120/144/165 Hz), para que el movimiento rápido no se rasgue. La velocidad del juego no cambia. Renderizador OpenGL.
+nl: Houdt VSync aan als de monitor boven 60 Hz loopt (120/144/165 Hz), zodat snelle beweging niet scheurt. De spelsnelheid blijft gelijk. OpenGL-renderer.
+
+Draws the race progress bar smaller so its low-resolution art looks sharper. 100% is the original size.
+it: Disegna più piccola la barra di avanzamento della gara, così la sua grafica a bassa risoluzione sembra più nitida. 100% è la dimensione originale.
+fr: Affiche la barre de progression plus petite pour que son dessin basse résolution paraisse plus net. 100% est la taille d'origine.
+de: Zeichnet die Fortschrittsleiste kleiner, damit ihre niedrig aufgelöste Grafik schärfer wirkt. 100% ist die Originalgröße.
+es: Dibuja más pequeña la barra de progreso para que su gráfico de baja resolución se vea más nítido. 100% es el tamaño original.
+nl: Tekent de voortgangsbalk kleiner zodat de lage-resolutiegrafiek scherper oogt. 100% is de oorspronkelijke grootte.
+
+Gives the emulated CPU more time per frame, like DuckStation's CPU overclock. The game needs little: 150% keeps two-player races at full rate, and high values only cost host CPU time (above about 300% the game can even run slow). Active only during races (menus run at the normal 100%). Game speed and music are unchanged.
+it: Dà alla CPU emulata più tempo per fotogramma, come l'overclock CPU di DuckStation. Al gioco serve poco: 150% tiene le gare a due giocatori a piena velocità, e valori alti costano solo CPU del PC (oltre circa 300% il gioco può persino rallentare). Attivo solo in gara (i menu restano al 100%). Velocità del gioco e musica non cambiano.
+fr: Donne au CPU émulé plus de temps par image, comme l'overclocking CPU de DuckStation. Le jeu en demande peu : 150% garde les courses à deux joueurs à pleine vitesse, et les valeurs hautes ne coûtent que du CPU du PC (au-delà d'environ 300% le jeu peut même ralentir). Actif seulement en course (menus à 100%). Vitesse du jeu et musique inchangées.
+de: Gibt der emulierten CPU mehr Zeit pro Bild, wie DuckStations CPU-Übertaktung. Das Spiel braucht wenig: 150% hält Rennen zu zweit auf voller Rate, hohe Werte kosten nur PC-CPU-Zeit (ab etwa 300% kann das Spiel sogar langsamer laufen). Nur in Rennen aktiv (Menüs laufen mit 100%). Spieltempo und Musik bleiben gleich.
+es: Da a la CPU emulada más tiempo por fotograma, como el overclock de CPU de DuckStation. El juego necesita poco: 150% mantiene las carreras a dos jugadores a pleno ritmo, y los valores altos solo gastan CPU del PC (por encima de 300% el juego puede incluso ir lento). Solo en carreras (los menús van al 100%). Velocidad y música sin cambios.
+nl: Geeft de geëmuleerde CPU meer tijd per beeld, zoals de CPU-overklok van DuckStation. Het spel heeft weinig nodig: 150% houdt races met twee spelers op volle snelheid, hoge waarden kosten alleen pc-CPU-tijd (boven ongeveer 300% kan het spel zelfs trager lopen). Alleen actief in races (menu's op 100%). Spelsnelheid en muziek blijven gelijk.
+
+The game hides track pieces that are far away or that its per-area visibility list (made for the 4:3 view) does not expect to be seen, so in a wide view scenery can pop in at the horizon and at the sides. Extended doubles the draw distance; Full also ignores the visibility list. Both draw more and are best used with the CPU overclock.
+it: Il gioco nasconde i pezzi di pista lontani o che la sua lista di visibilità per zona (fatta per la visuale 4:3) non prevede di vedere, così in una visuale larga lo scenario può comparire all'orizzonte e ai lati. Estesa raddoppia la distanza; Completa ignora anche la lista. Entrambe disegnano di più: meglio con l'overclock CPU.
+fr: Le jeu cache les morceaux de piste lointains ou que sa liste de visibilité par zone (faite pour la vue 4:3) ne prévoit pas, donc en vue large le décor peut apparaître à l'horizon et sur les côtés. Étendue double la distance ; Complète ignore aussi la liste. Les deux dessinent plus : à utiliser avec l'overclocking.
+de: Das Spiel blendet ferne Streckenteile aus oder solche, die seine Sichtbarkeitsliste pro Bereich (für die 4:3-Sicht gemacht) nicht erwartet, daher kann Kulisse im Breitbild am Horizont und an den Seiten aufploppen. Erweitert verdoppelt die Sichtweite; Vollständig ignoriert auch die Liste. Beide zeichnen mehr: am besten mit Übertaktung.
+es: El juego oculta las partes de pista lejanas o que su lista de visibilidad por zona (hecha para la vista 4:3) no espera ver, así que en vista ancha el escenario puede aparecer de golpe en el horizonte y los lados. Ampliada duplica la distancia; Completa ignora también la lista. Ambas dibujan más: mejor con el overclock de CPU.
+nl: Het spel verbergt verre baanstukken of stukken die de zichtlijst per gebied (gemaakt voor 4:3) niet verwacht, dus in breedbeeld kan decor opduiken aan de horizon en de zijkanten. Uitgebreid verdubbelt de afstand; Volledig negeert ook de lijst. Beide tekenen meer: het best met CPU-overklokken.
+
+Experimental. The game splits polygons close to the camera into pieces from a fixed pool of 2500; the wider view needs about twice as many, and when the pool runs out nearby ground turns black or its textures swim for a moment. Standard keeps the game's own memory (2300 pieces); Expanded raises the pool to 4600 using the 8 MB RAM mode. Save states made with one setting do not load with the other.
+it: Sperimentale. Il gioco divide i poligoni vicini alla camera in pezzi da una riserva fissa di 2500; la visuale larga ne chiede circa il doppio, e quando finiscono il terreno vicino diventa nero o le texture ondeggiano per un attimo. Standard tiene la memoria del gioco (2300 pezzi); Ampliata porta la riserva a 4600 con la modalità RAM da 8 MB. Gli stati salvati con un'impostazione non si caricano con l'altra.
+fr: Expérimental. Le jeu découpe les polygones proches de la caméra en morceaux d'une réserve fixe de 2500 ; la vue large en demande environ le double, et quand elle s'épuise le sol proche devient noir ou ses textures ondulent un instant. Standard garde la mémoire du jeu (2300) ; Étendue passe à 4600 avec le mode 8 Mo de RAM. Les sauvegardes d'état d'un réglage ne se chargent pas avec l'autre.
+de: Experimentell. Das Spiel teilt kameranahe Polygone in Stücke aus einem festen Vorrat von 2500; die breite Sicht braucht etwa doppelt so viele, und ist er leer, wird naher Boden kurz schwarz oder seine Texturen schwimmen. Standard behält den Spielspeicher (2300); Erweitert hebt den Vorrat mit dem 8-MB-RAM-Modus auf 4600. Speicherstände der einen Einstellung laden nicht mit der anderen.
+es: Experimental. El juego divide los polígonos cercanos a la cámara en piezas de una reserva fija de 2500; la vista ancha necesita el doble, y cuando se agota el suelo cercano se vuelve negro o sus texturas ondulan un momento. Estándar mantiene la memoria del juego (2300); Ampliada sube a 4600 con el modo de 8 MB de RAM. Los estados guardados con un ajuste no cargan con el otro.
+nl: Experimenteel. Het spel deelt polygonen dicht bij de camera op in stukken uit een vaste voorraad van 2500; breedbeeld vraagt ongeveer het dubbele, en als die op is wordt nabije grond even zwart of zwemmen de texturen. Standaard houdt het spelgeheugen (2300); Uitgebreid verhoogt naar 4600 met de 8 MB RAM-modus. Opslagstanden van de ene instelling laden niet met de andere.
+
+The game draws 50 frames per second (60 in the American version). Blend crossfades between them up to your monitor's refresh rate, so motion looks smoother; large changes cut cleanly to avoid trails. Presentation only: game speed and music are unchanged. OpenGL renderer.
+it: Il gioco disegna 50 fotogrammi al secondo (60 nella versione americana). Fusione li dissolve l'uno nell'altro fino alla frequenza del monitor, per movimenti più fluidi; i grandi cambi tagliano netto per evitare scie. Solo presentazione: velocità del gioco e musica non cambiano. Renderer OpenGL.
+fr: Le jeu dessine 50 images par seconde (60 dans la version américaine). Fondu les enchaîne jusqu'à la fréquence de votre écran pour un mouvement plus fluide ; les grands changements coupent net pour éviter les traînées. Présentation seulement : vitesse du jeu et musique inchangées. Rendu OpenGL.
+de: Das Spiel zeichnet 50 Bilder pro Sekunde (60 in der amerikanischen Version). Überblenden blendet bis zur Bildrate deines Monitors zwischen ihnen über, damit Bewegung flüssiger wirkt; große Wechsel schneiden hart, um Schlieren zu vermeiden. Nur Darstellung: Spieltempo und Musik bleiben gleich. OpenGL-Renderer.
+es: El juego dibuja 50 fotogramas por segundo (60 en la versión americana). Fundido los mezcla hasta la frecuencia de tu monitor para un movimiento más suave; los cambios grandes cortan en seco para evitar estelas. Solo presentación: la velocidad del juego y la música no cambian. Renderizador OpenGL.
+nl: Het spel tekent 50 beelden per seconde (60 in de Amerikaanse versie). Mengen laat ze in elkaar overvloeien tot de verversing van je monitor, voor vloeiendere beweging; grote wissels snijden scherp om sporen te voorkomen. Alleen weergave: spelsnelheid en muziek blijven gelijk. OpenGL-renderer.
+
+When the race music changes, the game waits for the CD drive to stop, which takes about two frames and shows as a small hitch (about two seconds into a race). Smooth answers that wait at once. Original keeps the hardware timing.
+it: Quando cambia la musica della gara, il gioco attende che il lettore CD si fermi: circa due fotogrammi, visibili come un piccolo scatto (dopo circa due secondi di gara). Fluido risponde subito a quell'attesa. Originale mantiene i tempi dell'hardware.
+fr: Quand la musique de course change, le jeu attend l'arrêt du lecteur CD, environ deux images, ce qui se voit comme un petit à-coup (vers deux secondes de course). Fluide répond aussitôt à cette attente. D'origine garde le timing du matériel.
+de: Wechselt die Rennmusik, wartet das Spiel, bis das CD-Laufwerk stoppt, etwa zwei Bilder lang, sichtbar als kleiner Ruckler (etwa zwei Sekunden nach dem Start). Flüssig beantwortet dieses Warten sofort. Original behält das Hardware-Timing.
+es: Cuando cambia la música de la carrera, el juego espera a que la unidad de CD se pare, unos dos fotogramas, visibles como un pequeño tirón (a unos dos segundos de carrera). Fluido responde a esa espera al instante. Original mantiene los tiempos del hardware.
+nl: Als de racemuziek wisselt, wacht het spel tot het cd-station stopt, ongeveer twee beelden, zichtbaar als een kleine hapering (zo'n twee seconden na de start). Vloeiend beantwoordt dat wachten meteen. Origineel houdt de hardwaretiming.
+
+With three players on one PC the screen splits into four quarters: players 1 and 2 on top, player 3 below on the left or on the right. The free quarter shows the race progress bar (sliding in from the left when that quarter is on the left).
+it: Con tre giocatori su un PC lo schermo si divide in quattro quarti: i giocatori 1 e 2 sopra, il giocatore 3 sotto a sinistra o a destra. Il quarto libero mostra la barra di avanzamento (che entra da sinistra quando quel quarto è a sinistra).
+fr: Avec trois joueurs sur un PC, l'écran se divise en quatre quarts : joueurs 1 et 2 en haut, joueur 3 en bas à gauche ou à droite. Le quart libre montre la barre de progression (qui glisse depuis la gauche quand ce quart est à gauche).
+de: Bei drei Spielern an einem PC teilt sich der Bildschirm in vier Viertel: Spieler 1 und 2 oben, Spieler 3 unten links oder rechts. Das freie Viertel zeigt die Fortschrittsleiste (sie gleitet von links herein, wenn das Viertel links ist).
+es: Con tres jugadores en un PC la pantalla se divide en cuatro cuartos: jugadores 1 y 2 arriba, jugador 3 abajo a la izquierda o a la derecha. El cuarto libre muestra la barra de progreso (que entra desde la izquierda cuando ese cuarto está a la izquierda).
+nl: Met drie spelers op één pc wordt het scherm in vier kwarten verdeeld: spelers 1 en 2 boven, speler 3 onder links of rechts. Het vrije kwart toont de voortgangsbalk (die van links binnenschuift als dat kwart links is).
+
+The size of the Etch A Sketch that slides in when a kart drives the wrong way, for every player (smaller covers less of a split screen's view).
+it: La dimensione dell'Etch A Sketch che compare quando un kart va contromano, per ogni giocatore (più piccolo copre meno la visuale a schermo diviso).
+fr: La taille de l'Etch A Sketch qui apparaît quand un kart roule à contresens, pour chaque joueur (plus petit, il cache moins la vue en écran partagé).
+de: Die Größe des Etch A Sketch, das hereingleitet, wenn ein Kart falsch herum fährt, für jeden Spieler (kleiner verdeckt im geteilten Bildschirm weniger).
+es: El tamaño del Etch A Sketch que aparece cuando un kart va en sentido contrario, para cada jugador (más pequeño tapa menos la vista en pantalla dividida).
+nl: De grootte van de Etch A Sketch die verschijnt als een kart de verkeerde kant op rijdt, voor elke speler (kleiner bedekt minder van een gedeeld scherm).
+
+Moves the race progress bar (the rope with the racers' faces) closer to the bottom edge, so it covers less of the track.
+it: Sposta la barra di avanzamento (la corda con i volti dei piloti) più vicino al bordo inferiore, così copre meno la pista.
+fr: Rapproche la barre de progression (la corde avec les visages des pilotes) du bord inférieur, pour qu'elle cache moins la piste.
+de: Rückt die Fortschrittsleiste (das Seil mit den Gesichtern der Fahrer) näher an den unteren Rand, damit sie weniger von der Strecke verdeckt.
+es: Acerca la barra de progreso (la cuerda con las caras de los pilotos) al borde inferior, para que tape menos la pista.
+nl: Zet de voortgangsbalk (het touw met de gezichten van de coureurs) dichter bij de onderrand, zodat hij minder van de baan bedekt.
+
+'Wait for the other player' (the tested mode) plays each frame only when both players' buttons are there: your buttons act a few frames late, more with a slow connection. 'Immediate (rollback, experimental)' plays your buttons at once and guesses the other player's; when a guess was wrong the game goes back a few frames and replays them, unseen. Both PCs must choose the same.
+it: 'Attendi l'altro giocatore' (la modalità collaudata) gioca ogni fotogramma solo quando ci sono i tasti di entrambi: i tuoi agiscono con qualche fotogramma di ritardo, di più con una connessione lenta. 'Immediata (rollback, sperimentale)' usa subito i tuoi tasti e indovina quelli dell'altro; se sbaglia, il gioco torna indietro di qualche fotogramma e li rigioca, senza che si veda. Entrambi i PC devono scegliere lo stesso.
+fr: « Attendre l'autre joueur » (le mode testé) joue chaque image seulement quand les boutons des deux joueurs sont là : les vôtres agissent avec quelques images de retard, plus avec une connexion lente. « Immédiate (rollback) » joue vos boutons aussitôt et devine ceux de l'autre ; en cas d'erreur, le jeu revient de quelques images et les rejoue, sans que cela se voie. Les deux PC doivent choisir pareil.
+de: „Auf den anderen Spieler warten" (der erprobte Modus) spielt jedes Bild erst, wenn die Tasten beider Spieler da sind: deine wirken ein paar Bilder später, mehr bei langsamer Verbindung. „Sofort (Rollback)" nutzt deine Tasten sofort und schätzt die des anderen; lag die Schätzung falsch, springt das Spiel ein paar Bilder zurück und spielt sie unsichtbar neu. Beide PCs müssen dasselbe wählen.
+es: 'Esperar al otro jugador' (el modo probado) juega cada fotograma solo cuando están los botones de ambos: los tuyos actúan con unos fotogramas de retraso, más con una conexión lenta. 'Inmediata (rollback)' usa tus botones al instante y adivina los del otro; si falla, el juego retrocede unos fotogramas y los repite, sin que se vea. Ambos PC deben elegir lo mismo.
+nl: 'Wachten op de andere speler' (de geteste modus) speelt elk beeld pas als de knoppen van beide spelers er zijn: jouw knoppen werken een paar beelden later, meer bij een trage verbinding. 'Direct (rollback)' gebruikt je knoppen meteen en raadt die van de ander; bij een foute gok gaat het spel een paar beelden terug en speelt ze onzichtbaar opnieuw. Beide pc's moeten hetzelfde kiezen.

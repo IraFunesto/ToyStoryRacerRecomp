@@ -76,11 +76,10 @@ int g_tsr_racing;   /* read by the native scenery renderer */
 
 /* Frame rate: game.toml makes the main loop's wait threshold (VBlanks per
  * frame, 2 = 25 fps on PAL) the first mod-memory word + 3; the game is
- * delta-timed, so 1 VBlank per frame (50 fps) keeps the game speed. The word
- * is (re)written every VBlank: -2 (50 fps) everywhere with the option on
- * (menus, previews, races), -1 (25 fps) with it off. Two-player races stay
- * at 25 unless the option is "50_2p": two views per frame at 50 fps need a
- * fast PC. A frame that needs longer simply takes two VBlanks, as before. */
+ * delta-timed, so 1 VBlank per frame (50 fps PAL, 60 NTSC) keeps the game
+ * speed. The word is (re)written every VBlank: -2, everywhere and with any
+ * number of players (it was an option; now always on). A frame that needs
+ * longer simply takes two VBlanks, as before. */
 #define FPS_WORD_ADDR 0x9F000000u
 static uint32_t s_fps_word;
 static int s_fps50, s_fps50_2p;   /* 50 fps; also in two-player races */
@@ -122,19 +121,28 @@ static int ram_address(uint32_t a) {
 }
 
 int tsr_online_local_view(void);
+/* three players on one PC: the bar into the free quarter (tsr_online.c) */
+int tsr_quad_bar_offset(int* dx, int* dy, int* from_left);
 static int hud_active(void) {
-    return s_hud_percent < 100 || tsr_online_local_view() >= 0;
+    return s_hud_percent < 100 || tsr_online_local_view() >= 0 || tsr_quad_bar_offset(NULL, NULL, NULL);
 }
 
 /* the bar's base line: the bottom of the screen, or between the two views
  * (shrunk about that line it stays between them). Online each PC shows only
  * its own player's view full screen: the bar moves down to the one-player
  * line (s_hud_shift). */
-static int32_t s_hud_shift;
+static int32_t s_hud_shift, s_hud_dx;
+static int32_t scale_round(int32_t v);
+#define HUD_SLIDE_X 0x800A9B78u   /* halfword: the bar sliding in from the right at the start (512 -> 0) */
 static int32_t hud_base_y(void) {
     const int split = psx_mod_read_byte(SPLIT_SCREEN) != 0u;
     const int32_t one = (int16_t)psx_mod_read_half(HUD_ROPE_BASE), two = (int16_t)psx_mod_read_half(HUD_ROPE_BASE2);
     s_hud_shift = split && tsr_online_local_view() >= 0 ? one - two : 0;
+    int dx = 0, dy = 0, from_left = 0;
+    if (tsr_quad_bar_offset(&dx, &dy, &from_left)) s_hud_shift += dy;
+    /* in a quarter on the left the bar slides in from the left edge */
+    if (from_left) dx -= scale_round(2 * (int16_t)psx_mod_read_half(HUD_SLIDE_X));
+    s_hud_dx = dx;
     return split ? two : one;
 }
 
@@ -144,7 +152,7 @@ static int32_t scale_round(int32_t v) {
 }
 
 /* Edges, not lengths, are scaled so pieces that share an edge stay flush. */
-static int32_t scale_x(int32_t x) { return HUD_CENTRE_X + scale_round(x - HUD_CENTRE_X); }
+static int32_t scale_x(int32_t x) { return HUD_CENTRE_X + scale_round(x - HUD_CENTRE_X) + s_hud_dx; }
 static int32_t scale_y(int32_t y, int32_t base) { return base + scale_round(y - base) + s_hud_shift; }
 
 /* libgpu AddPrim: link packet p in front of the OT slot. */
@@ -1953,7 +1961,7 @@ static void tsr_widescreen_activate(void) {
         unsigned div = q && q[0] ? (unsigned)atoi(q) : 8u;   /* 0 or 1 = the console's timing */
         if (div > 1u) { g_sio_baud_cycles = 1088u / div; g_sio_ack_cycles = 170u / div; }
     }
-    char aspect[16], vsync[8], hud[16], oc[16], pool[16], smooth[16], music[16], fps[16];
+    char aspect[16], vsync[8], hud[16], oc[16], pool[16], smooth[16], music[16];
     unsigned num = 16u, den = 9u;
     int fit = 1;
 
@@ -1970,9 +1978,9 @@ static void tsr_widescreen_activate(void) {
     if (s_fps_word) psx_mod_write_word(s_fps_word, 0xFFFFFFFFu);
     psx_mod_set_linked_list_hook(tsr_linked_list_hook);
     psx_mod_set_world_scene_predicate(tsr_world_scene);
-    s_fps50 = s_fps_word && psx_mod_option_value(PKG, FEATURE, "frame_rate", fps, sizeof fps) &&
-              (strcmp(fps, "50") == 0 || strcmp(fps, "50_2p") == 0);
-    s_fps50_2p = s_fps50 && strcmp(fps, "50_2p") == 0;
+    /* every VBlank (50 PAL / 60 NTSC), with any number of players */
+    s_fps50 = s_fps_word != 0;
+    s_fps50_2p = s_fps50;
 
     if (!psx_mod_option_value(PKG, FEATURE, "aspect", aspect, sizeof aspect))
         strcpy(aspect, "fit");
