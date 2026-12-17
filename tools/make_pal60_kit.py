@@ -47,6 +47,11 @@ def main():
     anchor = '[[plugin]]\nfeature = "version"\nid = "toystoryracer.versions"\n'
     assert anchor in t and 'toystoryracer.pal60' not in t
     t = t.replace(anchor, anchor + '\n[[plugin]]\nfeature = "version"\nid = "toystoryracer.pal60"\n')
+    # its own standard by default: with "pal" a fresh PAL 60 Hz game (no
+    # saved choice) asks for the PAL game, and with none built it reopens
+    # the disc setup instead of starting (plugins/tsr_versions.c)
+    t, n = re.subn(r'(id = "standard"\n(?:(?!\[\[).*\n)*?default = )"pal"', r'\1"pal60"', t)
+    assert n == 1, 'manifest: standard default'
     open(p, 'w', encoding='utf-8', newline='\n').write(t)
     # online: a PAL 60 Hz game plays only with PAL 60 Hz games of its disc
     p = os.path.join(out, 'plugins', 'tsr_online.c')

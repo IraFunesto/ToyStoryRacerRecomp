@@ -24,9 +24,24 @@
 
 #define FN_PLAY_FMV 0x80061F44u
 
+/* The attract demo: the game counts the frames since the last button at
+ * 0x800A9B98 (two words, zeroed on every press and screen change) and the
+ * main menu starts the demo when it reaches 1500 (0x800709C8; 30 s at
+ * 50 Hz, 1800 at 60). With Demo = Off the count is taken back by 1000
+ * whenever it passes 1400: its other readers only slide things in during
+ * the first frames or blink with it modulo 50, which 1000 keeps. Not on the
+ * language choice (0x800A9820 still -1: it picks one after the same wait,
+ * 0x80071598), and never during an online game: both PCs must run the same
+ * game. */
+#define FN_FRAME_START 0x800723A0u
+#define IDLE_FRAMES    0x800A9B98u
+#define LANGUAGE       0x800A9820u
+int tsr_online_status(void);   /* tsr_online.c: 0 not online */
+
 #include "tsr_lang_tables.h"
 
 static int s_skip_logos;
+static int s_no_demo;
 static int s_text_lang;   /* 0 English, 1 French, 2 German, 3 Italian, 4 Spanish, 5 Dutch */
 
 static void texts_apply(void) {
@@ -44,8 +59,19 @@ static void play_fmv_entry(struct CPUState* cpu, uint32_t address) {
     if (s_skip_logos) psx_mod_finish_function();
 }
 
+static void frame_start_entry(struct CPUState* cpu, uint32_t address) {
+    (void)address;
+    if (!s_no_demo || cpu->pc != 0 || tsr_online_status() != 0 || psx_mod_read_byte(LANGUAGE) == 0xFFu) return;
+    for (uint32_t i = 0; i < 2u; i++) {
+        const uint32_t n = psx_mod_read_word(IDLE_FRAMES + 4u * i);
+        if (n >= 1400u && n < 0x10000u) psx_mod_write_word(IDLE_FRAMES + 4u * i, n - 1000u);
+    }
+}
+
 static void quick_start_activate(void) {
-    char logos[16], lang[16];
+    char logos[16], lang[16], demo[16];
+    s_no_demo = psx_mod_option_value("toystoryracer.widescreen", "quick-start", "demo", demo, sizeof demo) &&
+                strcmp(demo, "off") == 0;
     s_skip_logos = !psx_mod_option_value("toystoryracer.widescreen", "quick-start", "logos",
                                          logos, sizeof logos) ||
                    strcmp(logos, "show") != 0;
@@ -61,4 +87,6 @@ PSX_MOD_CONSTRUCTOR(psx_register_tsr_quick_start_plugin) {
     (void)psx_mod_register_activation_plugin("toystoryracer.quickstart", quick_start_activate);
     (void)psx_mod_register_function_entry_plugin("toystoryracer.quickstart", FN_PLAY_FMV,
                                                  play_fmv_entry);
+    (void)psx_mod_register_function_entry_plugin("toystoryracer.quickstart", FN_FRAME_START,
+                                                 frame_start_entry);
 }

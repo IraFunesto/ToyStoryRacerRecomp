@@ -339,8 +339,9 @@ static void versions_activate(void) {
         static const char* const NAME[] = { "PAL", "NTSC", "PAL 60 Hz" };
         fprintf(stdout, "TSR VERSIONS: no %s version built (its disc is not set up)\n", NAME[std]);
 #if defined(_WIN32)
-        /* PAL 60 Hz: the setup builds the European disc's PAL 60 Hz project */
-        SetEnvironmentVariableA("TSR_SETUP_PAL60", std == STD_PAL60 ? "1" : NULL);
+        /* the setup builds the European disc's PAL 60 Hz project ("1") or
+         * its PAL one ("0"), without asking which */
+        SetEnvironmentVariableA("TSR_SETUP_PAL60", std == STD_PAL60 ? "1" : "0");
 #endif
         open_setup(std == STD_NTSC ? "NTSC needs the USA disc" : "PAL needs a European disc");
         return;

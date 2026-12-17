@@ -43,7 +43,7 @@ extern void psx_dispatch_call(struct CPUState* cpu, uint32_t addr, uint32_t retu
 #define CONNECT_MS     15000         /* join: give up when the host does not answer */
 #define MAGIC          0x52535354u   /* "TSSR" */
 #define BEACON_MAGIC   0x42535354u   /* "TSSB" */
-#define VERSION        14u
+#define VERSION        15u
 
 enum { ROLE_NONE, ROLE_HOST, ROLE_JOIN };
 enum { ST_OFF, ST_WAIT, ST_PING, ST_SAVE, ST_SEND, ST_RELOAD, ST_LOAD, ST_PLAY, ST_DEAD };
@@ -969,20 +969,20 @@ static int s_local_n = 2;
 #define ROW_2PLAYERS 0x8009DF18u   /* "2 PLAYERS" in the six languages */
 #define BTN_UP   0x0010u
 #define BTN_DOWN 0x0040u
-enum { T_SELECT, T_HOST, T_JOIN, T_BACK, T_WAITING, T_CANCEL, T_CONNECTING, T_FAILED, T_LOST, T_SEARCH, T_SETTINGS, T_PLAY, T_WAITHOST, T_COUNT };
+enum { T_SELECT, T_HOST, T_JOIN, T_BACK, T_WAITING, T_CANCEL, T_CONNECTING, T_FAILED, T_LOST, T_SEARCH, T_SETTINGS, T_PLAY, T_WAITHOST, T_LEAVE, T_COUNT };
 static const char* const s_texts[6][T_COUNT] = {
     { "SELECT  ONLINE", "HOST", "JOIN", "BACK", "WAITING FOR PLAYERS...", "CANCEL", "CONNECTING...",
-      "CONNECTION FAILED", "CONNECTION LOST", "CHOOSE A ROOM...", "DIFFERENT MOD OPTION:", "PLAY", "WAITING FOR THE HOST TO START..." },
+      "CONNECTION FAILED", "CONNECTION LOST", "CHOOSE A ROOM...", "DIFFERENT MOD OPTION:", "PLAY", "WAITING FOR THE HOST TO START...", "SELECT  DISCONNECT" },
     { "SELECT  EN LIGNE", "HEBERGER", "REJOINDRE", "RETOUR", "EN ATTENTE D'UN JOUEUR...", "ANNULER",
-      "CONNEXION...", "ECHEC DE LA CONNEXION", "CONNEXION PERDUE", "CHOISIS UNE PARTIE...", "OPTION DE MOD DIFFERENTE :", "JOUER", "EN ATTENTE DE L'HOTE..." },
+      "CONNEXION...", "ECHEC DE LA CONNEXION", "CONNEXION PERDUE", "CHOISIS UNE PARTIE...", "OPTION DE MOD DIFFERENTE :", "JOUER", "EN ATTENTE DE L'HOTE...", "SELECT  DECONNEXION" },
     { "SELECT  ONLINE", "HOSTEN", "BEITRETEN", "ZURUECK", "WARTE AUF SPIELER...", "ABBRECHEN",
-      "VERBINDE...", "VERBINDUNG FEHLGESCHLAGEN", "VERBINDUNG VERLOREN", "WAEHLE EIN SPIEL...", "ANDERE MOD-OPTION:", "SPIELEN", "WARTE AUF DEN HOST..." },
+      "VERBINDE...", "VERBINDUNG FEHLGESCHLAGEN", "VERBINDUNG VERLOREN", "WAEHLE EIN SPIEL...", "ANDERE MOD-OPTION:", "SPIELEN", "WARTE AUF DEN HOST...", "SELECT  TRENNEN" },
     { "SELECT  ONLINE", "HOST", "JOIN", "INDIETRO", "IN ATTESA DI ALTRI GIOCATORI...", "ANNULLA",
-      "CONNESSIONE...", "CONNESSIONE FALLITA", "CONNESSIONE PERSA", "SCEGLI UNA STANZA...", "OPZIONE MOD DIVERSA:", "GIOCA", "IN ATTESA CHE L'HOST INIZI..." },
+      "CONNESSIONE...", "CONNESSIONE FALLITA", "CONNESSIONE PERSA", "SCEGLI UNA STANZA...", "OPZIONE MOD DIVERSA:", "GIOCA", "IN ATTESA CHE L'HOST INIZI...", "SELECT  DISCONNETTI" },
     { "SELECT  EN LINEA", "CREAR", "UNIRSE", "ATRAS", "ESPERANDO JUGADORES...", "CANCELAR",
-      "CONECTANDO...", "CONEXION FALLIDA", "CONEXION PERDIDA", "ELIGE UNA SALA...", "OPCION DE MOD DISTINTA:", "JUGAR", "ESPERANDO AL ANFITRION..." },
+      "CONECTANDO...", "CONEXION FALLIDA", "CONEXION PERDIDA", "ELIGE UNA SALA...", "OPCION DE MOD DISTINTA:", "JUGAR", "ESPERANDO AL ANFITRION...", "SELECT  DESCONECTAR" },
     { "SELECT  ONLINE", "HOSTEN", "DEELNEMEN", "TERUG", "WACHTEN OP SPELERS...", "ANNULEREN",
-      "VERBINDEN...", "VERBINDING MISLUKT", "VERBINDING VERBROKEN", "KIES EEN SPEL...", "ANDERE MOD-OPTIE:", "SPELEN", "WACHTEN OP DE HOST..." },
+      "VERBINDEN...", "VERBINDING MISLUKT", "VERBINDING VERBROKEN", "KIES EEN SPEL...", "ANDERE MOD-OPTIE:", "SPELEN", "WACHTEN OP DE HOST...", "SELECT  VERBREKEN" },
 };
 
 static int s_ui = UI_IDLE;
@@ -1148,18 +1148,27 @@ static uint32_t guest_text(const char* s) {
  * start of the next frame (0x800723A0), from a stack frame of our own --
  * never from inside the drawer's own call. */
 #define FRAME_START_FN 0x800723A0u
-typedef struct { char text[48]; int16_t x, y; uint32_t as_ra, a3, args[4]; int8_t arrow; } ExtraLine;   /* each with its call's font and args; arrow: +1 up, -1 down */
+typedef struct { char text[48]; int16_t x, y; uint32_t as_ra, a3, args[4]; int8_t arrow, shared; } ExtraLine;   /* each with its call's font and args; arrow: +1 up, -1 down */
 static ExtraLine s_lines[6];
 static int s_nlines;
 static uint32_t s_lines_frame;   /* s_ui_frame they were set in */
+/* Once the PCs share the game, only a line all of them draw alike (from the
+ * game's own state: its language and its main menu) -- the disconnect hint.
+ * The lines a frame queued are drawn at the next frame's start: a rollback
+ * puts back the ones queued before the boundary it returns to. */
+static int s_shared_line;
+#define LINES_RING 64
+static struct { int n; ExtraLine l[2]; } s_lines_ring[LINES_RING];
 
 static void queue_line_as(struct CPUState* cpu, const char* text, int x, int y, uint32_t as_ra) {
-    if (s_nlines >= 6 || (s_state != ST_OFF && s_state != ST_WAIT && s_state != ST_DEAD && !waiting_host())) return;
+    if (s_nlines >= 6) return;
+    if (s_state == ST_PLAY ? !s_shared_line : (s_state != ST_OFF && s_state != ST_WAIT && s_state != ST_DEAD && !waiting_host())) return;
     ExtraLine* l = &s_lines[s_nlines++];
     snprintf(l->text, sizeof l->text, "%s", text);
     l->x = (int16_t)x; l->y = (int16_t)y;
     l->as_ra = as_ra;
     l->arrow = 0;
+    l->shared = (int8_t)s_shared_line;
     l->a3 = cpu->gpr[7];
     for (int i = 0; i < 4; i++) l->args[i] = psx_mod_read_word(cpu->gpr[29] + 16u + 4u * (uint32_t)i);
     s_lines_frame = s_ui_frame;
@@ -1197,9 +1206,11 @@ static void draw_arrow(struct CPUState* cpu, int cx, int cy, int dir) {
 static void draw_lines(struct CPUState* cpu) {
     const int n = s_nlines;
     s_nlines = 0;
-    if (!n || s_ui_frame - s_lines_frame > 4u) return;   /* the screen changed */
-    /* never once the PCs share the game: both must run exactly the same */
-    if (s_state != ST_OFF && s_state != ST_WAIT && s_state != ST_DEAD && !waiting_host()) return;
+    if (!n) return;
+    /* once the PCs share the game, only the lines queued by the last frame
+     * (all PCs draw them alike); else not those of an earlier screen */
+    if (s_state == ST_PLAY ? !s_lines[0].shared : s_ui_frame - s_lines_frame > 4u) return;
+    if (s_state != ST_OFF && s_state != ST_WAIT && s_state != ST_DEAD && s_state != ST_PLAY && !waiting_host()) return;
     uint32_t gpr[32], hi = cpu->hi, lo = cpu->lo;
     memcpy(gpr, cpu->gpr, sizeof gpr);
     for (int k = 0; k < n; k++) {
@@ -1243,11 +1254,12 @@ static void draw_lines(struct CPUState* cpu) {
 #define KART_COUNT   0x800A9E90u   /* byte */
 #define FACES_SHIFT_Y (0xCF - 0x80)   /* the one-player line less the split screen's */
 #define FACES_SHIFT  FACES_SHIFT_Y
-#define RACE_OVER    0x800A9CF2u   /* halfword, nonzero on the results (the faces' stair, the
-                                     * same on every screen: left where it is) */
+/* The results show the faces as a stair (y 0x60 + 63 * rank / (n - 1), the
+ * same on every screen: left where it is); the row has them all on one line.
+ * (The halfword 0x800A9CF2 once told the results, but a race before the
+ * battle leaves it set: the row stayed in the middle.) */
 static int faces_online_battle(void) {
-    return tsr_online_local_view() >= 0 && (int16_t)psx_mod_read_half(GAME_MODE) == 7 &&
-           psx_mod_read_half(RACE_OVER) == 0u;
+    return tsr_online_local_view() >= 0 && (int16_t)psx_mod_read_half(GAME_MODE) == 7;
 }
 static int16_t s_faces_y[8];
 static int s_faces_n;
@@ -1266,6 +1278,8 @@ static void faces_hook(struct CPUState* cpu, uint32_t address) {
     if (!faces_online_battle()) return;
     int n = (int)(int8_t)psx_mod_read_byte(KART_COUNT);
     if (n > 8) n = 8;
+    for (int i = 1; i < n; ++i)   /* not one line: the results' stair */
+        if (psx_mod_read_half(FACES_TABLE + 0x14u * (uint32_t)i + 2u) != psx_mod_read_half(FACES_TABLE + 2u)) return;
     for (int i = 0; i < n; ++i) {
         const uint32_t a = FACES_TABLE + 0x14u * (uint32_t)i + 2u;
         s_faces_y[i] = (int16_t)psx_mod_read_half(a);
@@ -1532,6 +1546,24 @@ static int online_text_entry(struct CPUState* cpu) {
                 snprintf(cancel, sizeof cancel, "START %s   x %s", ui_text(T_PLAY), ui_text(T_CANCEL));
             queue_line(cpu, line, 256, 16);
             queue_line(cpu, cancel, 256, 32);
+        }
+        return 0;
+    }
+    if (s_state == ST_PLAY && status == TSR_ONLINE_PLAYING) {
+        /* the main menu while online, the same on every PC: a line to leave
+         * (Select), and the session's players in "N PLAYERS" (no arrows:
+         * players 3-4 here only offline) */
+        if (ra == RA_LBL_BOTTOM && cpu->gpr[4] == psx_mod_read_word(ROW_1PLAYER + 4u * (uint32_t)ui_lang())) {
+            s_shared_line = 1;
+            queue_line_as(cpu, ui_text(T_LEAVE), x, y + 16, RA_LBL_BOTTOM);
+            s_shared_line = 0;
+        }
+        if (ra == RA_LBL_RIGHT && s_slots != 2 && cpu->gpr[4] == psx_mod_read_word(ROW_2PLAYERS + 4u * (uint32_t)ui_lang())) {
+            char t[32]; int n = 0;
+            for (; n < 31; ++n) { const uint8_t c = psx_mod_read_byte(cpu->gpr[4] + (uint32_t)n); if (!c) break; t[n] = (char)c; }
+            t[n] = 0;
+            if (t[0] == '2') t[0] = (char)('0' + s_slots);
+            cpu->gpr[4] = guest_text(t);
         }
         return 0;
     }
@@ -1857,6 +1889,11 @@ static void neutral(PSXModPad* p) {
 static void rb_loaded(uint32_t tick) {
     extern void tsr_native_scene_on_rollback(void);
     s_frame = tick;
+    {   /* the lines queued before that boundary (online_pads keeps them) */
+        const int n = s_lines_ring[tick % LINES_RING].n;
+        s_nlines = n;
+        for (int i = 0; i < n; ++i) s_lines[i] = s_lines_ring[tick % LINES_RING].l[i];
+    }
     tsr_native_scene_on_rollback();
 }
 
@@ -2232,9 +2269,44 @@ static void online_pads(PSXModPad pads[2]) {
     }
     take_request();
     if (s_state != ST_PLAY) ui_pads(pads);   /* the online menu may have the buttons */
+    {   /* Host and Join press Circle ("2 PLAYERS") for the two-player select;
+         * with no controller on port 2 the game greys that line and stays on
+         * the main menu. While the online menu or a session needs it, port 2
+         * has a controller (buttons released; from the online menu on: the
+         * game takes a frame or more to see it); back on the main menu it goes
+         * as it was. */
+        extern void sio_set_pad_connected(int slot, int connected);
+        static int s_p2_forced;
+        const int need = s_in_charsel || s_inject_n > 0 || s_ui == UI_MENU || s_ui == UI_HOSTING || s_ui == UI_JOINING ||
+                         (s_state != ST_OFF && s_state != ST_DEAD);
+        if (need && !pads[1].connected) {
+            pads[1].buttons = 0xFFFFu;
+            pads[1].lx = pads[1].ly = pads[1].rx = pads[1].ry = 0x80u;
+            pads[1].analog = 0; pads[1].connected = 1;
+            s_p2_forced = 1;
+        } else if (s_p2_forced && !need && main_menu_shown()) {
+            s_p2_forced = 0;
+            if (!pads[1].connected) sio_set_pad_connected(1, 0);
+        }
+    }
+    {   /* the lines queued now, for a rollback to this boundary (the snapshot
+         * taken after it is the next tick's) */
+        const uint32_t t = (psx_modrb_tick() + 1u) % LINES_RING;
+        const int n = s_nlines < 2 ? s_nlines : 2;
+        s_lines_ring[t].n = n;
+        for (int i = 0; i < n; ++i) s_lines_ring[t].l[i] = s_lines[i];
+    }
     /* this PC's player: the pad on port 1 */
     PSXModPad mine = pads[0];
     mine.connected = 1;
+    if (s_state == ST_PLAY && !psx_modrb_resimulating()) {
+        /* the main menu while online: Select leaves the game (the others are
+         * told the connection was lost) */
+        const uint16_t pressed = (uint16_t)(s_prev_buttons & ~mine.buttons);
+        s_prev_buttons = mine.buttons;   /* (the online menu's too: Select not taken twice) */
+        s_ui_frame++;
+        if ((pressed & BTN_SELECT) && main_menu_shown()) tsr_online_cancel();
+    }
     {   /* test (TSR_ONLINE_AUTOPAD, on a PC that joined): its player presses
          * Cross now and then (the character select); players 3-4 hold it and
          * steer left and right by turns */

@@ -498,3 +498,24 @@ fr: « Attendre l'autre joueur » (le mode testé) joue chaque image seulement q
 de: „Auf den anderen Spieler warten" (der erprobte Modus) spielt jedes Bild erst, wenn die Tasten beider Spieler da sind: deine wirken ein paar Bilder später, mehr bei langsamer Verbindung. „Sofort (Rollback)" nutzt deine Tasten sofort und schätzt die des anderen; lag die Schätzung falsch, springt das Spiel ein paar Bilder zurück und spielt sie unsichtbar neu. Beide PCs müssen dasselbe wählen.
 es: 'Esperar al otro jugador' (el modo probado) juega cada fotograma solo cuando están los botones de ambos: los tuyos actúan con unos fotogramas de retraso, más con una conexión lenta. 'Inmediata (rollback)' usa tus botones al instante y adivina los del otro; si falla, el juego retrocede unos fotogramas y los repite, sin que se vea. Ambos PC deben elegir lo mismo.
 nl: 'Wachten op de andere speler' (de geteste modus) speelt elk beeld pas als de knoppen van beide spelers er zijn: jouw knoppen werken een paar beelden later, meer bij een trage verbinding. 'Direct (rollback)' gebruikt je knoppen meteen en raadt die van de ander; bij een foute gok gaat het spel een paar beelden terug en speelt ze onzichtbaar opnieuw. Beide pc's moeten hetzelfde kiezen.
+
+Demo
+it: Demo
+fr: Démo
+de: Demo
+es: Demo
+nl: Demo
+
+On: as on the console, the game plays its demo after half a minute without a button on the title screen or main menu. Off: the demo never starts (online games always keep the game's own behaviour).
+it: Attiva: come sulla console, il gioco mostra la sua demo dopo mezzo minuto senza premere tasti nella schermata del titolo o nel menu principale. Disattiva: la demo non parte mai (le partite online seguono sempre il comportamento originale del gioco).
+fr: Activé : comme sur la console, le jeu lance sa démo après une demi-minute sans bouton à l'écran titre ou au menu principal. Désactivé : la démo ne démarre jamais (les parties en ligne gardent toujours le comportement d'origine du jeu).
+de: Ein: wie auf der Konsole zeigt das Spiel nach einer halben Minute ohne Tastendruck am Titelbild oder im Hauptmenü seine Demo. Aus: Die Demo startet nie (Online-Spiele behalten immer das Verhalten des Spiels).
+es: Activada: como en la consola, el juego muestra su demo tras medio minuto sin pulsar botones en la pantalla de título o el menú principal. Desactivada: la demo no empieza nunca (las partidas en línea mantienen siempre el comportamiento original del juego).
+nl: Aan: zoals op de console speelt het spel zijn demo na een halve minuut zonder knop op het titelscherm of in het hoofdmenu. Uit: de demo start nooit (online spellen houden altijd het eigen gedrag van het spel).
+
+PAL 50 Hz (Europe), NTSC 60 Hz (USA) or PAL 60 Hz (the European game with the American timing: same speed and feel as the USA version, in your language). Each needs its disc set up in the launcher.
+it: PAL 50 Hz (Europa), NTSC 60 Hz (USA) o PAL 60 Hz (il gioco europeo con i tempi americani: stessa velocità e sensazione della versione USA, nella tua lingua). Ognuna richiede il suo disco configurato nel launcher.
+fr: PAL 50 Hz (Europe), NTSC 60 Hz (USA) ou PAL 60 Hz (le jeu européen avec le rythme américain : même vitesse et mêmes sensations que la version USA, dans votre langue). Chacune demande son disque installé dans le lanceur.
+de: PAL 50 Hz (Europa), NTSC 60 Hz (USA) oder PAL 60 Hz (das europäische Spiel mit dem amerikanischen Timing: gleiche Geschwindigkeit und gleiches Gefühl wie die USA-Version, in deiner Sprache). Jede braucht ihre im Launcher eingerichtete Disc.
+es: PAL 50 Hz (Europa), NTSC 60 Hz (EE. UU.) o PAL 60 Hz (el juego europeo con los tiempos americanos: misma velocidad y sensación que la versión de EE. UU., en tu idioma). Cada una necesita su disco configurado en el lanzador.
+nl: PAL 50 Hz (Europa), NTSC 60 Hz (VS) of PAL 60 Hz (het Europese spel met de Amerikaanse timing: dezelfde snelheid en hetzelfde gevoel als de VS-versie, in jouw taal). Elk heeft een eigen schijf nodig die in de launcher is ingesteld.

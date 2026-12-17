@@ -289,10 +289,44 @@ static void apply_version(RecompLauncherCGameInfo* gi, int v) {
     }
 }
 
+/* A European disc set up without a standard asked for (the first setup, or
+ * the setup opened to add a disc): ask which of its two versions to build,
+ * PAL 50 Hz or PAL 60 Hz. The game asking for one (plugins/tsr_versions.c)
+ * sets TSR_SETUP_PAL60 to "1" or "0" and is not asked again. The other
+ * version can be built later from the Version option. */
+static void ask_pal_standard(const char* source_path) {
+#if defined(_WIN32)
+    const char* p60 = getenv("TSR_SETUP_PAL60");
+    if (p60 && (p60[0] == '0' || p60[0] == '1')) return;
+    const int v = disc_version(source_path);
+    if (v < 0 || strncmp(kVersions[v].serial, "SLES", 4) != 0) return;
+    const LANGID lang = PRIMARYLANGID(GetUserDefaultUILanguage());
+    const wchar_t* title = L"Toy Story Racer";
+    const wchar_t* text =
+        lang == LANG_ITALIAN
+            ? L"Disco europeo: quale versione vuoi generare?\n\n"
+              L"S\u00EC: PAL 60 Hz (60 fotogrammi al secondo, velocit\u00E0 e musica come "
+              L"la versione americana)\n"
+              L"No: PAL 50 Hz (la versione europea originale)\n\n"
+              L"L'altra si pu\u00F2 aggiungere in seguito dall'opzione Versione."
+            : L"European disc: which version do you want to build?\n\n"
+              L"Yes: PAL 60 Hz (60 frames a second, speed and music as in the "
+              L"American version)\n"
+              L"No: PAL 50 Hz (the original European version)\n\n"
+              L"The other one can be added later from the Version option.";
+    const int r = MessageBoxW(NULL, text, title,
+                              MB_YESNO | MB_ICONQUESTION | MB_TOPMOST | MB_SETFOREGROUND);
+    _putenv_s("TSR_SETUP_PAL60", r == IDYES ? "1" : "0");
+#else
+    (void)source_path;
+#endif
+}
+
 /* Generate & rebuild: the selected disc's project */
 static int route_prepare(const char* source_path, char* out_path, size_t out_cap,
                          char* err_msg, size_t err_cap,
                          RecompLauncherCPrepareProgressFn on_progress, void* progress_ctx) {
+    if (s_root[0] && source_path) ask_pal_standard(source_path);
     const int v = s_root[0] && source_path ? disc_version(source_path) : -1;
 #if defined(_WIN32)
     /* opened on purpose (plugins/tsr_versions.c): the game built now must

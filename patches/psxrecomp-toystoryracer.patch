@@ -121,7 +121,7 @@ index b2eb1a80..530b0006 100644
      ss << "extern uint32_t psx_ws_clip_edge_x(uint32_t v, uint32_t w); /* ws cull clip-edge bound load (gpu.c) */\n";
      ss << "extern int  psx_ws_cull_vxrange(uint32_t x, uint32_t imm); /* ws masked-u16 X window */\n";
 diff --git a/recompiler/src/config_loader.cpp b/recompiler/src/config_loader.cpp
-index aa7329e8..2b4862d2 100644
+index aa7329e8..56b0ef3f 100644
 --- a/recompiler/src/config_loader.cpp
 +++ b/recompiler/src/config_loader.cpp
 @@ -476,6 +476,11 @@ static RuntimeConfig parse_runtime_block(const toml::value& cfg, const fs::path&
@@ -136,7 +136,7 @@ index aa7329e8..2b4862d2 100644
      if (runtime.contains("overlay_capture_history")) {
          rt.overlay_capture_history =
              toml::find<bool>(runtime, "overlay_capture_history");
-@@ -633,6 +638,14 @@ static RuntimeConfig parse_runtime_block(const toml::value& cfg, const fs::path&
+@@ -633,8 +638,20 @@ static RuntimeConfig parse_runtime_block(const toml::value& cfg, const fs::path&
              }
              rt.video_window_width = static_cast<int>(n);
          }
@@ -149,13 +149,65 @@ index aa7329e8..2b4862d2 100644
 +            rt.video_fullscreen = static_cast<int>(n);
 +        }
          if (video.contains("antialiasing")) {
-             rt.video_antialiasing = toml::find<bool>(video, "antialiasing");
+-            rt.video_antialiasing = toml::find<bool>(video, "antialiasing");
++            /* bool (legacy on/off: true = 1, linear present only) or the MSAA
++             * sample count 0/2/4/8. */
++            const auto& aa = toml::find(video, "antialiasing");
++            if (aa.is_boolean()) rt.video_antialiasing = aa.as_boolean() ? 1 : 0;
++            else rt.video_antialiasing = video_aa_normalize((int)toml::find<int64_t>(video, "antialiasing"));
          }
+         if (video.contains("texture_filtering")) {
+             const auto mode = toml::find<std::string>(video, "texture_filtering");
+@@ -2397,7 +2414,10 @@ UserSettings load_user_settings(const fs::path& path) {
+             if (n >= 640 && n <= 7680) { s.window_width = (int)n; s.has_window_width = true; }
+         });
+         if (v.contains("antialiasing")) try_get([&]{
+-            s.antialiasing = toml::find<bool>(v, "antialiasing"); s.has_antialiasing = true;
++            const auto& aa = toml::find(v, "antialiasing");
++            if (aa.is_boolean()) s.antialiasing = aa.as_boolean() ? 1 : 0;
++            else s.antialiasing = video_aa_normalize((int)aa.as_integer());
++            s.has_antialiasing = true;
+         });
+         if (v.contains("texture_filtering")) try_get([&]{
+             const auto m = toml::find<std::string>(v, "texture_filtering");
+@@ -2755,7 +2775,13 @@ bool save_user_settings(const fs::path& path, const UserSettings& s) {
+     if (s.has_window_width)
+         f << "window_width      = " << s.window_width << "\n";
+     if (s.has_antialiasing)
+-        f << "antialiasing      = " << (s.antialiasing ? "true" : "false") << "\n";
++    {
++        /* 0/1 stay bools so an older runtime still reads them; an MSAA
++         * sample count is written as the number. */
++        const int aa = video_aa_normalize(s.antialiasing);
++        if (aa <= 1) f << "antialiasing      = " << (aa ? "true" : "false") << "\n";
++        else         f << "antialiasing      = " << aa << "\n";
++    }
+     if (s.has_texture_filter)
+         f << "texture_filtering = \"" << (s.texture_filter ? "bilinear" : "nearest") << "\"\n";
+     if (s.has_fmv_filter)
 diff --git a/recompiler/src/config_loader.h b/recompiler/src/config_loader.h
-index b2e9a1d2..5786dc0c 100644
+index b2e9a1d2..41219b62 100644
 --- a/recompiler/src/config_loader.h
 +++ b/recompiler/src/config_loader.h
-@@ -274,6 +274,14 @@ struct RuntimeConfig {
+@@ -68,6 +68,17 @@ inline constexpr int VIDEO_FMV_FILTER_BICUBIC  = 3;
+ inline constexpr int VIDEO_FMV_FILTER_COUNT    = 4;
+ inline constexpr int VIDEO_FMV_FILTER_DEFAULT  = VIDEO_FMV_FILTER_NEAREST;
+ 
++// [video] antialiasing: 0 off, 1 on (linear present, the legacy bool), 2/4/8
++// on plus that many MSAA samples on the 3D scene. Anything else maps to the
++// nearest valid value (negative -> 0, 3 -> 2, 5..7 -> 4, >8 -> 8).
++inline int video_aa_normalize(int v) {
++    if (v <= 0) return 0;
++    if (v == 1) return 1;
++    if (v < 4) return 2;
++    if (v < 8) return 4;
++    return 8;
++}
++
+ // Canonical settings.toml / game.toml spelling for each value, and its parse.
+ inline const char* video_fmv_filter_name(int v) {
+     switch (v) {
+@@ -274,6 +285,14 @@ struct RuntimeConfig {
      // overlay bytes to overlay_captures.json for offline compilation.
      bool                  overlay_cache = false;
  
@@ -170,7 +222,7 @@ index b2e9a1d2..5786dc0c 100644
      // overlay_capture_history: opt-in durable capture history. The runtime
      // keeps overlay_captures.json as an atomic latest snapshot for the live
      // compiler and additionally appends every changed coherent snapshot to
-@@ -406,6 +414,7 @@ struct RuntimeConfig {
+@@ -406,12 +425,15 @@ struct RuntimeConfig {
      // Optional initial window width declared by the title profile. Zero keeps
      // the historical fit-to-display behavior; player settings may override it.
      int                   video_window_width = 0;
@@ -178,6 +230,24 @@ index b2e9a1d2..5786dc0c 100644
  
      // antialiasing: when true the present path uses linear filtering when
      // scaling the framebuffer to the window (smooths the supersample
+     // downscale and any window resize). false = nearest (sharp pixels).
+     // Defaults to true.
+-    bool                  video_antialiasing = true;
++    // Also the MSAA sample count of the 3D scene: 0 off, 1 on (linear
++    // present only, the legacy bool), 2/4/8 on + that many MSAA samples.
++    int                   video_antialiasing = 1;
+ 
+     // texture_filtering: "nearest" (default, native PSX look) | "bilinear"
+     // (smooths textures and 2D backgrounds). Stored as 0/1.
+@@ -1251,7 +1273,7 @@ struct UserSettings {
+     // Window size: width in px; height is always width*3/4 (PSX 4:3). Applies to
+     // both the launcher and the emulator window so they boot at the same size.
+     bool has_window_width   = false; int  window_width   = 1280; // -> 1280x960
+-    bool has_antialiasing   = false; bool antialiasing   = true;
++    bool has_antialiasing   = false; int  antialiasing   = 1;  // 0/1/2/4/8, see video_antialiasing
+     bool has_texture_filter = false; int  texture_filter = 0; // 0=nearest,1=bilinear
+     // FMV present reconstruction (VIDEO_FMV_FILTER_*). Only consulted when
+     // antialiasing is on. See RuntimeConfig::video_fmv_filter.
 diff --git a/runtime/include/bios_hle.h b/runtime/include/bios_hle.h
 index f9547eb8..12379a56 100644
 --- a/runtime/include/bios_hle.h
@@ -257,6 +327,23 @@ index 9314184d..43be8726 100644
  void gpu_ws_begin_linked_list(void);
  void gpu_ws_end_linked_list(void);
  void gpu_ws_prepass_linked_list(uint32_t start_addr);
+diff --git a/runtime/include/gpu_gl_renderer.h b/runtime/include/gpu_gl_renderer.h
+index b1bf2d91..9248db25 100644
+--- a/runtime/include/gpu_gl_renderer.h
++++ b/runtime/include/gpu_gl_renderer.h
+@@ -151,6 +151,12 @@ void gl_renderer_set_cpu_auth_dual(int on);
+  * config enum VIDEO_FMV_FILTER_* (0 nearest, 1 bilinear, 2 sharp, 3 bicubic).
+  * Only consulted while video antialiasing is on; AA off is always nearest. */
+ void gl_renderer_set_fmv_filter(int cfg_value);
++
++/* MSAA on the 3D scene, settings.toml [video] antialiasing 2/4/8 (0 = off).
++ * Native-depth (3D scene) batches and the draws between them render into a
++ * multisampled copy of their target, resolved back before anything else
++ * touches it. Clamped to GL_MAX_SAMPLES. */
++void gl_renderer_set_msaa(int samples);
+ int  gl_renderer_cpu_auth_dual(void);
+ 
+ /* Post-savestate freeze probe: skip/swap/dirty-mark counters (GL present path).
 diff --git a/runtime/include/gpu_render.h b/runtime/include/gpu_render.h
 index 31c47013..bbc2c467 100644
 --- a/runtime/include/gpu_render.h
@@ -2050,10 +2137,28 @@ index b2857352..7861c76b 100644
      }
  
 diff --git a/runtime/src/gpu_gl_renderer.c b/runtime/src/gpu_gl_renderer.c
-index 44ac6bbb..ac465a65 100644
+index 44ac6bbb..04b647c0 100644
 --- a/runtime/src/gpu_gl_renderer.c
 +++ b/runtime/src/gpu_gl_renderer.c
-@@ -533,7 +533,7 @@ static GLuint s_tex_prog = 0, s_tex_vao = 0, s_tex_vbo = 0;
+@@ -272,6 +272,8 @@ static PFN_glDeleteRenderbuffers p_glDeleteRenderbuffers;
+ static PFN_glBindRenderbuffer  p_glBindRenderbuffer;
+ static PFN_glRenderbufferStorage p_glRenderbufferStorage;
+ static PFN_glFramebufferRenderbuffer p_glFramebufferRenderbuffer;
++typedef void   (APIENTRY *PFN_glRenderbufferStorageMultisample)(GLenum, GLsizei, GLenum, GLsizei, GLsizei);
++static PFN_glRenderbufferStorageMultisample p_glRenderbufferStorageMultisample; /* optional: MSAA */
+ 
+ static int load_modern_gl(void) {
+     int ok = 1;
+@@ -306,6 +308,8 @@ static int load_modern_gl(void) {
+     LOAD(p_glBindRenderbuffer, "glBindRenderbuffer");
+     LOAD(p_glRenderbufferStorage, "glRenderbufferStorage");
+     LOAD(p_glFramebufferRenderbuffer, "glFramebufferRenderbuffer");
++    p_glRenderbufferStorageMultisample =
++        (void *)SDL_GL_GetProcAddress("glRenderbufferStorageMultisample");
+     /* GPU timer queries — optional (frame_perf). Don't fail the renderer if
+      * absent; gl_perf just stays disabled. */
+     p_glGenQueries          = (void *)SDL_GL_GetProcAddress("glGenQueries");
+@@ -533,7 +537,7 @@ static GLuint s_tex_prog = 0, s_tex_vao = 0, s_tex_vbo = 0;
   * PS1-faithful default, which makes the vertex shader's w exactly 1.0 and the
   * fragment shader read the noperspective varying — i.e. bit-identical to the
   * pre-feature pipeline. */
@@ -2062,7 +2167,7 @@ index 44ac6bbb..ac465a65 100644
  static GLuint s_blit_prog = 0, s_blit_vao = 0, s_blit_vbo = 0;
  static GLuint s_blit_hi_prog = 0;            /* windowed hi surface blit */
  static GLint  s_uBhSrc = -1, s_uBhPass = -1, s_uBhMaskset = -1, s_uBhSrcDiv = -1;
-@@ -552,6 +552,12 @@ static int     s_pc_valid = 0;                  /* sub-pixel positions present *
+@@ -552,6 +556,12 @@ static int     s_pc_valid = 0;                  /* sub-pixel positions present *
  static float   s_pc_x[3], s_pc_y[3];            /* native VRAM px, fractional  */
  static int     s_pq_valid = 0;                  /* perspective weights present */
  static float   s_pq[3];
@@ -2075,7 +2180,7 @@ index 44ac6bbb..ac465a65 100644
  
  /* TEX program uniforms. */
  static GLint s_uVram = -1, s_uTpage = -1, s_uClut = -1, s_uDepth = -1;
-@@ -564,6 +570,7 @@ static GLint s_uLimits = -1;
+@@ -564,6 +574,7 @@ static GLint s_uLimits = -1;
   * bit-identical to the pre-native-wide projection. */
  static GLint s_geo_uXoff = -1, s_geo_uXhalf = -1;
  static GLint s_tex_uXoff = -1, s_tex_uXhalf = -1;
@@ -2083,7 +2188,372 @@ index 44ac6bbb..ac465a65 100644
  /* Native-wide 2D-backdrop x-stretch uniforms. The far 2D backdrop layer is a
   * ~4:3-width set of static prims scrolled by the draw offset; native-wide widens
   * 3D via the GTE but never these, so they leave a void in the 16:9 margins. The
-@@ -1272,17 +1279,34 @@ static const char *TEX_VS =
+@@ -695,6 +706,364 @@ static int    s_wide_suppress = 0;
+  * surface: local_x = vram_x - base_x + OFFSET. Same as SW wide_dx(). */
+ static inline int wide_dx(void) { return g_wide_off - g_wide_cur_base; }
+ 
++/* ---- MSAA on the 3D scene ([video] antialiasing 2/4/8) ---------------------
++ * The surfaces (hr, native-wide) are single-sample textures the rest of the
++ * renderer reads in many ways (pack, copies, present, capture, stencil
++ * rebuilds). So MSAA lives in a SHADOW: when a native-depth (3D scene) batch
++ * draws into a surface, the draw-area region of that surface is copied into a
++ * multisampled colour + depth-stencil buffer (a fullscreen draw: blitting into
++ * a multisampled target is not allowed), the batch and the draws that follow
++ * it under the same area render there, and the shadow is resolved back
++ * (glBlitFramebuffer, colour averaged, stencil from a sample) the moment
++ * anything else binds the surface as a framebuffer or its texture for
++ * sampling. Every access goes through p_glBindFramebuffer / glBindTexture,
++ * which the macros below route through the session check, so nothing reads a
++ * stale surface and draw order is preserved. The shadow's depth is the
++ * authoritative native depth while MSAA is on (only native-depth draws write
++ * depth, and they all render in the shadow).
++ * Mask bit: the copy rebuilds stencil bit 0 from alpha (alpha >= 0.5, as
++ * rebuild_target_stencil), so mask checks inside the shadow behave as on the
++ * surface; the resolve writes the stencil back.
++ * Two sessions: the hr surface (canonical, the 4:3 centre the present blits)
++ * and the native-wide surfaces (one shared buffer: entering another surface
++ * resolves the previous one). Off (no code path taken) at 0/1, and in the
++ * windowed high-resolution mode. */
++#define PSXGL_MAX_SAMPLES 0x8D57
++enum { MS_HR = 0, MS_WIDE = 1, MS_N = 2 };
++typedef struct {
++    GLuint fbo, color_rb, ds_rb;  /* multisampled storage */
++    int    aw, ah, samples;       /* its allocated size / sample count */
++    GLuint surf_fbo, surf_tex;    /* surface shadowed (0: none) */
++    int    active;                /* holds content newer than the surface */
++    int    ox, oy, w, h;          /* region, surface px (bottom-left origin) */
++    int    depth_ok;              /* depth belongs to surf_fbo + this region */
++    int    failed;                /* allocation refused: stay off */
++} MsaaSess;
++static MsaaSess s_ms[MS_N];
++static int      s_msaa_req = 0;           /* requested samples, 0 = off */
++static int      s_msaa_max = -1;          /* GL_MAX_SAMPLES (lazy) */
++static int      s_msaa_route = 0;         /* hr_begin targets the hr shadow */
++static int      s_msaa_logged = 0;
++/* Presents left in which a frame counts as a 3D scene: set by every
++ * native-depth batch, counted down per present. The game draws its own
++ * primitives (karts, pickups) before the native scene in the OT, so a
++ * session opens at the first draw of such a frame, not at the first
++ * native-depth batch. */
++static int      s_msaa_scene = 0;
++/* Size (surface px) of the last native-depth region per session: an early
++ * open only takes a draw area of that size (the scene's view, either
++ * double buffer), never a full-screen HUD or VRAM-wide area. */
++static int      s_msaa_scene_w[MS_N], s_msaa_scene_h[MS_N];
++static GLuint   s_cur_read_fb = 0, s_cur_draw_fb = 0;  /* tracked bindings */
++static GLuint   s_msaa_copy_prog = 0;
++static GLint    s_msaa_uSrc = -1, s_msaa_uOff = -1;
++static uint64_t s_msaa_enters = 0, s_msaa_resolves = 0;
++static GLuint build_program(const char *vs, const char *fs);
++
++static const char *MSAA_COPY_VS =
++    "#version 330\n"
++    "void main(){ vec2 p = vec2((gl_VertexID<<1)&2, gl_VertexID&2);\n"
++    "  gl_Position = vec4(p*2.0-1.0, 0.0, 1.0); }\n";
++static const char *MSAA_COPY_FS =
++    "#version 330\n"
++    "uniform sampler2D u_src; uniform ivec2 u_off; out vec4 frag;\n"
++    "void main(){ frag = texelFetch(u_src, ivec2(gl_FragCoord.xy) - u_off, 0); }\n";
++
++void gl_renderer_set_msaa(int samples) {
++    int n = (samples == 2 || samples == 4 || samples == 8) ? samples : 0;
++    if (n != s_msaa_req) s_msaa_logged = 0;
++    s_msaa_req = n;
++    if (s_msaa_scene > 0) s_msaa_scene--;
++    static int diag = -1, calls = 0;
++    if (diag < 0) { const char *e = getenv("PSX_GL_MSAA_DIAG"); diag = e && e[0] && e[0] != '0'; }
++    if (diag && ++calls >= 120) {
++        fprintf(stdout, "psxrecomp: GL MSAA %dx: %llu shadow copies, %llu resolves in %d presents\n",
++                n, (unsigned long long)s_msaa_enters, (unsigned long long)s_msaa_resolves, calls);
++        s_msaa_enters = s_msaa_resolves = 0;
++        calls = 0;
++    }
++}
++
++/* Forget every GL object (a new context took them). */
++static void msaa_ctx_reset(void) {
++    memset(s_ms, 0, sizeof s_ms);
++    s_msaa_max = -1;
++    s_msaa_route = 0;
++    s_cur_read_fb = s_cur_draw_fb = 0;
++    s_msaa_copy_prog = 0;
++    s_msaa_uSrc = s_msaa_uOff = -1;
++}
++
++static int msaa_samples(void) {
++    if (s_msaa_req < 2 || s_hiw || !p_glRenderbufferStorageMultisample) return 0;
++    if (s_msaa_max < 0) {
++        GLint m = 0;
++        glGetIntegerv(PSXGL_MAX_SAMPLES, &m);
++        s_msaa_max = m > 0 ? m : 0;
++    }
++    int n = s_msaa_req;
++    while (n > s_msaa_max && n > 1) n >>= 1;
++    return n >= 2 ? n : 0;
++}
++
++static void fb_track(GLenum t, GLuint f) {
++    if (t == PSXGL_FRAMEBUFFER) s_cur_read_fb = s_cur_draw_fb = f;
++    else if (t == PSXGL_READ_FRAMEBUFFER) s_cur_read_fb = f;
++    else s_cur_draw_fb = f;
++}
++static void fb_raw(GLenum t, GLuint f) { p_glBindFramebuffer(t, f); fb_track(t, f); }
++
++/* Write a session's shadow back into its surface. Runs from inside an
++ * arbitrary caller (the bind / texture hooks), so it leaves the bindings,
++ * scissor and write masks as it found them. */
++static void msaa_resolve(int i) {
++    MsaaSess *m = &s_ms[i];
++    if (!m->active) return;
++    m->active = 0;
++    s_msaa_resolves++;
++    GLboolean sc = glIsEnabled(GL_SCISSOR_TEST);
++    GLboolean cm[4];
++    GLint sm = 0;
++    glGetBooleanv(GL_COLOR_WRITEMASK, cm);
++    glGetIntegerv(GL_STENCIL_WRITEMASK, &sm);
++    GLuint rd = s_cur_read_fb, dr = s_cur_draw_fb;
++    if (sc) glDisable(GL_SCISSOR_TEST);
++    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
++    glStencilMask(0xFF);
++    p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, m->fbo);
++    p_glBindFramebuffer(PSXGL_DRAW_FRAMEBUFFER, m->surf_fbo);
++    p_glBlitFramebuffer(0, 0, m->w, m->h, m->ox, m->oy, m->ox + m->w, m->oy + m->h,
++                        GL_COLOR_BUFFER_BIT, GL_NEAREST);
++    p_glBlitFramebuffer(0, 0, m->w, m->h, m->ox, m->oy, m->ox + m->w, m->oy + m->h,
++                        GL_STENCIL_BUFFER_BIT, GL_NEAREST);
++    p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, rd);
++    p_glBindFramebuffer(PSXGL_DRAW_FRAMEBUFFER, dr);
++    glColorMask(cm[0], cm[1], cm[2], cm[3]);
++    glStencilMask((GLuint)sm);
++    if (sc) glEnable(GL_SCISSOR_TEST);
++}
++
++static void msaa_free(MsaaSess *m) {
++    if (m->fbo) p_glDeleteFramebuffers(1, &m->fbo);
++    if (m->color_rb) p_glDeleteRenderbuffers(1, &m->color_rb);
++    if (m->ds_rb) p_glDeleteRenderbuffers(1, &m->ds_rb);
++    m->fbo = m->color_rb = m->ds_rb = 0;
++    m->aw = m->ah = m->samples = 0;
++    m->depth_ok = 0;
++}
++
++/* Storage of at least w x h at n samples (grows, never shrinks). */
++static int msaa_alloc(MsaaSess *m, int w, int h, int n) {
++    if (m->fbo && m->samples == n && m->aw >= w && m->ah >= h) return 1;
++    int nw = w, nh = h;
++    if (m->fbo && m->samples == n) {
++        if (m->aw > nw) nw = m->aw;
++        if (m->ah > nh) nh = m->ah;
++    }
++    if (m->fbo && s_cur_draw_fb == m->fbo) fb_raw(PSXGL_DRAW_FRAMEBUFFER, 0);
++    if (m->fbo && s_cur_read_fb == m->fbo) fb_raw(PSXGL_READ_FRAMEBUFFER, 0);
++    msaa_free(m);
++    while (glGetError() != GL_NO_ERROR) {}
++    p_glGenRenderbuffers(1, &m->color_rb);
++    p_glBindRenderbuffer(PSXGL_RENDERBUFFER, m->color_rb);
++    p_glRenderbufferStorageMultisample(PSXGL_RENDERBUFFER, n, GL_RGBA8, nw, nh);
++    p_glGenRenderbuffers(1, &m->ds_rb);
++    p_glBindRenderbuffer(PSXGL_RENDERBUFFER, m->ds_rb);
++    p_glRenderbufferStorageMultisample(PSXGL_RENDERBUFFER, n, PSXGL_DEPTH24_STENCIL8, nw, nh);
++    p_glBindRenderbuffer(PSXGL_RENDERBUFFER, 0);
++    int ok = glGetError() == GL_NO_ERROR;
++    GLuint keep_r = s_cur_read_fb, keep_d = s_cur_draw_fb;
++    p_glGenFramebuffers(1, &m->fbo);
++    p_glBindFramebuffer(PSXGL_FRAMEBUFFER, m->fbo);
++    p_glFramebufferRenderbuffer(PSXGL_FRAMEBUFFER, PSXGL_COLOR_ATTACHMENT0,
++                                PSXGL_RENDERBUFFER, m->color_rb);
++    p_glFramebufferRenderbuffer(PSXGL_FRAMEBUFFER, PSXGL_DEPTH_STENCIL_ATTACHMENT,
++                                PSXGL_RENDERBUFFER, m->ds_rb);
++    if (ok) ok = p_glCheckFramebufferStatus(PSXGL_FRAMEBUFFER) == PSXGL_FRAMEBUFFER_COMPLETE;
++    p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, keep_r);
++    p_glBindFramebuffer(PSXGL_DRAW_FRAMEBUFFER, keep_d);
++    if (ok) ok = glGetError() == GL_NO_ERROR;
++    if (!ok) {
++        fprintf(stdout, "psxrecomp: GL MSAA %dx buffer %dx%d refused; antialiasing "
++                "stays on the present filter only\n", n, nw, nh);
++        msaa_free(m);
++        while (glGetError() != GL_NO_ERROR) {}
++        return 0;
++    }
++    m->aw = nw; m->ah = nh; m->samples = n;
++    m->depth_ok = 0;
++    return 1;
++}
++
++/* Start (or keep) session i on [ox, ox+w) x [oy, oy+h) of a surface: on
++ * return 1 its shadow holds the surface's current content there and is bound
++ * as GL_FRAMEBUFFER. GL state touched: program, VAO, texture 0, blend, depth
++ * and stencil test, scissor (off), viewport, depth mask (TRUE). */
++static int msaa_begin(int i, GLuint surf_fbo, GLuint surf_tex, int ox, int oy, int w, int h) {
++    MsaaSess *m = &s_ms[i];
++    if (m->active && m->surf_fbo == surf_fbo && m->ox == ox && m->oy == oy &&
++        m->w == w && m->h == h) {
++        fb_raw(PSXGL_FRAMEBUFFER, m->fbo);
++        return 1;
++    }
++    if (m->active) msaa_resolve(i);
++    int n = msaa_samples();
++    if (!n || m->failed || !surf_fbo || !surf_tex || w <= 0 || h <= 0) return 0;
++    if ((uint64_t)w * (uint64_t)h * (uint64_t)n * 8u > (2048ull << 20)) return 0;
++    if (!s_msaa_copy_prog) {
++        s_msaa_copy_prog = build_program(MSAA_COPY_VS, MSAA_COPY_FS);
++        if (!s_msaa_copy_prog) { m->failed = 1; return 0; }
++        s_msaa_uSrc = p_glGetUniformLocation(s_msaa_copy_prog, "u_src");
++        s_msaa_uOff = p_glGetUniformLocation(s_msaa_copy_prog, "u_off");
++    }
++    if (!msaa_alloc(m, w, h, n)) { m->failed = 1; return 0; }
++    if (!s_msaa_logged) {
++        fprintf(stdout, "psxrecomp: GL MSAA %dx on the 3D scene\n", n);
++        s_msaa_logged = 1;
++    }
++    if (m->surf_fbo != surf_fbo || m->ox != ox || m->oy != oy || m->w != w || m->h != h)
++        m->depth_ok = 0;
++    m->surf_fbo = surf_fbo; m->surf_tex = surf_tex;
++    m->ox = ox; m->oy = oy; m->w = w; m->h = h;
++
++    fb_raw(PSXGL_FRAMEBUFFER, m->fbo);
++    glViewport(0, 0, w, h);
++    glDisable(GL_SCISSOR_TEST);
++    glDisable(GL_BLEND);
++    glDisable(GL_DEPTH_TEST);
++    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
++    glStencilMask(0xFF);
++    glClearStencil(0);
++    GLbitfield clr = GL_STENCIL_BUFFER_BIT;
++    glDepthMask(GL_TRUE);
++    if (!m->depth_ok) clr |= GL_DEPTH_BUFFER_BIT;
++    glClear(clr);
++    glDisable(GL_STENCIL_TEST);
++    p_glActiveTexture(PSXGL_TEXTURE0);
++    glBindTexture(GL_TEXTURE_2D, surf_tex);
++    p_glBindVertexArray(s_empty_vao);
++    /* colour (and the mask bit in alpha) */
++    p_glUseProgram(s_msaa_copy_prog);
++    p_glUniform1i(s_msaa_uSrc, 0);
++    p_glUniform2i(s_msaa_uOff, -ox, -oy);
++    glDrawArrays(GL_TRIANGLES, 0, 3);
++    /* stencil bit 0 from that alpha, as rebuild_target_stencil */
++    glEnable(GL_STENCIL_TEST);
++    glStencilMask(0x01);
++    glStencilFunc(GL_ALWAYS, 1, 0x01);
++    glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
++    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
++    p_glUseProgram(s_stencil_prog);
++    p_glUniform1i(s_uStencilSrc, 0);
++    p_glUniform2i(s_uStencilOff, -ox, -oy);
++    glDrawArrays(GL_TRIANGLES, 0, 3);
++    p_glUniform2i(s_uStencilOff, 0, 0);
++    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
++    glDisable(GL_STENCIL_TEST);
++    p_glBindVertexArray(0);
++    p_glUseProgram(0);
++    m->depth_ok = 1;
++    m->active = 1;
++    s_msaa_enters++;
++    return 1;
++}
++
++/* A textured / flat batch is about to draw into the hr surface under the
++ * current draw area. Routes it into the hr shadow when a session covers the
++ * area; `start` (a native-depth batch) opens one. hr_begin then binds the
++ * shadow (s_msaa_route). An unrouted draw binds the surface, which resolves
++ * a session it would otherwise bypass. */
++static int msaa_hr_route(int start) {
++    s_msaa_route = 0;
++    MsaaSess *m = &s_ms[MS_HR];
++    if (start > 0) s_msaa_scene = 3;
++    else if (s_msaa_scene > 0) start = -1;   /* inside a 3D scene's frames */
++    if (!s_hr_fbo || (!m->active && (!start || !msaa_samples()))) return 0;
++    int S = s_hr_scale;
++    int x0 = s_area_x1 < 0 ? 0 : s_area_x1, y0 = s_area_y1 < 0 ? 0 : s_area_y1;
++    int x1 = s_area_x2 > VRAM_W - 1 ? VRAM_W - 1 : s_area_x2;
++    int y1 = s_area_y2 > VRAM_H - 1 ? VRAM_H - 1 : s_area_y2;
++    if (x1 < x0 || y1 < y0) return 0;
++    int ox = x0 * S, oy = y0 * S, w = (x1 - x0 + 1) * S, h = (y1 - y0 + 1) * S;
++    if (start > 0) { s_msaa_scene_w[MS_HR] = w; s_msaa_scene_h[MS_HR] = h; }
++    else if (start < 0 && (w != s_msaa_scene_w[MS_HR] || h != s_msaa_scene_h[MS_HR])) start = 0;
++    if (m->active && m->surf_fbo == s_hr_fbo && ox >= m->ox && oy >= m->oy &&
++        ox + w <= m->ox + m->w && oy + h <= m->oy + m->h) {
++        s_msaa_route = 1;
++        return 1;
++    }
++    if (!start || !msaa_begin(MS_HR, s_hr_fbo, s_hr_tex, ox, oy, w, h)) return 0;
++    s_msaa_route = 1;
++    return 1;
++}
++
++/* The draw target is a shadow: translate surface coordinates into it. */
++static int msaa_draw_sess(void) {
++    if (!s_cur_draw_fb) return -1;
++    for (int i = 0; i < MS_N; i++)
++        if (s_ms[i].fbo == s_cur_draw_fb && s_ms[i].active) return i;
++    return -1;
++}
++
++/* An hr operation (VRAM copy, fill, upload) that touches nothing inside the
++ * hr session's region binds the surface without resolving it: the shadow
++ * stays authoritative for the region, the surface for everything else. */
++static int s_msaa_hr_keep = 0;
++static int msaa_hr_disjoint(int x, int y, int w, int h) {
++    const MsaaSess *m = &s_ms[MS_HR];
++    if (!m->active || w <= 0 || h <= 0) return 1;
++    int S = s_hr_scale;
++    int x0 = x * S, y0 = y * S, x1 = (x + w) * S, y1 = (y + h) * S;
++    return x1 <= m->ox || x0 >= m->ox + m->w || y1 <= m->oy || y0 >= m->oy + m->h;
++}
++static void msaa_bind_fb(GLenum t, GLuint f) {
++    if (f)
++        for (int i = 0; i < MS_N; i++)
++            if (s_ms[i].active && s_ms[i].surf_fbo == f && !(i == MS_HR && s_msaa_hr_keep))
++                msaa_resolve(i);
++    fb_raw(t, f);
++}
++static void msaa_bind_tex(GLenum t, GLuint tex) {
++    if (tex)
++        for (int i = 0; i < MS_N; i++)
++            if (s_ms[i].active && s_ms[i].surf_tex == tex && !(i == MS_HR && s_msaa_hr_keep))
++                msaa_resolve(i);
++    glBindTexture(t, tex);
++}
++static void msaa_viewport(GLint x, GLint y, GLsizei w, GLsizei h) {
++    int i = msaa_draw_sess();
++    if (i >= 0) { x -= s_ms[i].ox; y -= s_ms[i].oy; }
++    glViewport(x, y, w, h);
++}
++static void msaa_scissor(GLint x, GLint y, GLsizei w, GLsizei h) {
++    int i = msaa_draw_sess();
++    if (i >= 0) { x -= s_ms[i].ox; y -= s_ms[i].oy; }
++    glScissor(x, y, w, h);
++}
++/* A deleted surface takes its pending shadow with it (nothing to resolve
++ * into); a deleted bound framebuffer reverts the binding to 0. */
++static void msaa_delete_fbs(GLsizei n, const GLuint *ids) {
++    for (GLsizei k = 0; k < n; k++) {
++        GLuint id = ids[k];
++        if (!id) continue;
++        for (int i = 0; i < MS_N; i++)
++            if (s_ms[i].surf_fbo == id) {
++                s_ms[i].active = 0;
++                s_ms[i].surf_fbo = s_ms[i].surf_tex = 0;
++                s_ms[i].depth_ok = 0;
++            }
++        if (s_cur_read_fb == id) s_cur_read_fb = 0;
++        if (s_cur_draw_fb == id) s_cur_draw_fb = 0;
++    }
++    p_glDeleteFramebuffers(n, ids);
++}
++/* Everything below goes through the session checks. */
++#define p_glBindFramebuffer(t, f)       msaa_bind_fb((t), (f))
++#define glBindTexture(t, x)             msaa_bind_tex((t), (x))
++#define glViewport(x, y, w, h)          msaa_viewport((x), (y), (w), (h))
++#define glScissor(x, y, w, h)           msaa_scissor((x), (y), (w), (h))
++#define p_glDeleteFramebuffers(n, ids)  msaa_delete_fbs((n), (ids))
++
+ /* ---- dirty-rect helpers ------------------------------------------------- */
+ static void rect_clear(DirtyRect *r) { r->set = 0; }
+ static void rect_add(DirtyRect *r, int x0, int y0, int x1, int y1) {
+@@ -1272,17 +1641,34 @@ static const char *TEX_VS =
      "layout(location=7) in vec4 a_limits;\n"
      "layout(location=8) in float a_semi;\n"
      "layout(location=9) in float a_q;   /* persp weight; 0 = affine (default) */\n"
@@ -2119,7 +2589,7 @@ index 44ac6bbb..ac465a65 100644
      "  v_persp = (a_q > 0.0) ? 1 : 0;\n"
      "  v_tpage = ivec2(a_tpage + 0.5); v_clut = ivec2(a_clut + 0.5);\n"
      "  v_depth = int(a_depth + 0.5); v_raw = int(a_raw + 0.5);\n"
-@@ -1302,11 +1326,15 @@ static const char *TEX_VS =
+@@ -1302,11 +1688,15 @@ static const char *TEX_VS =
      "   * a_q == 0 (feature off) w is exactly 1.0 and this is the old expression. */\n"
      "  float w = (a_q > 0.0) ? (1.0 / a_q) : 1.0;\n"
      "  vec2 ndc = vec2((xb+u_shift+u_xoff)/u_xhalf - 1.0, (a_pos.y+u_shift)/256.0 - 1.0);\n"
@@ -2136,7 +2606,7 @@ index 44ac6bbb..ac465a65 100644
      "out vec4 frag; out vec4 blend_factor;\n"
      "flat in ivec2 v_tpage;   /* texture page base, VRAM px */\n"
      "flat in ivec2 v_clut;    /* CLUT base, VRAM px */\n"
-@@ -1344,6 +1372,27 @@ static const char *TEX_FS =
+@@ -1344,6 +1734,27 @@ static const char *TEX_FS =
      "  }\n"
      "  return vram_at(v_tpage.x + u, v_tpage.y + v);\n"
      "}\n"
@@ -2164,7 +2634,7 @@ index 44ac6bbb..ac465a65 100644
      "vec3 col5(int raw){\n"
      "  return vec3(float(raw & 31), float((raw >> 5) & 31), float((raw >> 10) & 31)) / 31.0;\n"
      "}\n"
-@@ -1353,6 +1402,13 @@ static const char *TEX_FS =
+@@ -1353,6 +1764,13 @@ static const char *TEX_FS =
      "   * AND this prim's packet carried full GTE projection provenance, so the\n"
      "   * default is the PS1's affine (noperspective) mapping. */\n"
      "  vec2 uv = (v_persp != 0) ? v_uv_p : v_uv;\n"
@@ -2178,7 +2648,7 @@ index 44ac6bbb..ac465a65 100644
      "  if (u_filter == 0) {\n"
      "    int raw = fetch_texel(int(floor(uv.x)), int(floor(uv.y)));\n"
      "    if (raw == 0) discard;\n"
-@@ -1388,7 +1444,7 @@ static const char *TEX_FS =
+@@ -1388,7 +1806,7 @@ static const char *TEX_FS =
      "  }\n"
      "  if (u_semipass == 1 && stp == 1) discard;\n"
      "  if (u_semipass == 2 && stp == 0) discard;\n"
@@ -2187,7 +2657,44 @@ index 44ac6bbb..ac465a65 100644
      "  float dst_factor = 0.0;\n"
      "  if (u_semimode == 4 && v_semi != 0 && stp != 0) {\n"
      "    dst_factor = v_semi == 1 ? 0.5 : 1.0;\n"
-@@ -1859,6 +1915,22 @@ static void rebuild_mask_stencils(void) {
+@@ -1558,7 +1976,8 @@ static void apply_psx_blend(int mode) {
+ 
+ /* ---- hr FBO render-state bracket ---------------------------------------- */
+ static void hr_begin(int clip_to_draw_area) {
+-    p_glBindFramebuffer(PSXGL_FRAMEBUFFER, s_hr_fbo);
++    if (s_msaa_route) fb_raw(PSXGL_FRAMEBUFFER, s_ms[MS_HR].fbo);   /* MSAA shadow */
++    else p_glBindFramebuffer(PSXGL_FRAMEBUFFER, s_hr_fbo);
+     glViewport(0, 0, VRAM_W * s_hr_scale, VRAM_H * s_hr_scale);
+     glEnable(GL_SCISSOR_TEST);
+     if (clip_to_draw_area) {
+@@ -1576,6 +1995,7 @@ static void hr_begin(int clip_to_draw_area) {
+     }
+ }
+ static void hr_end(void) {
++    s_msaa_route = 0;
+     glDisable(GL_BLEND);
+     /* apply_psx_blend mode 2 leaves REVERSE_SUBTRACT armed; reset so later
+      * host draws (OSD) that re-enable blend do not inherit B-F math. */
+@@ -1643,6 +2063,10 @@ static void flush_cpu_upload(void) {
+      * stays exact. gpu.c applied mask set/check per pixel already — no check
+      * here, the data is final. up_tex is VRAM-aligned: src texel = frag/S. */
+     uint64_t draw_t0 = diag ? SDL_GetPerformanceCounter() : 0;
++    s_msaa_hr_keep = 1;
++    for (int i = 0; i < nrects; i++)
++        if (!msaa_hr_disjoint(rects[i].x0, rects[i].y0, rects[i].x1 - rects[i].x0 + 1,
++                              rects[i].y1 - rects[i].y0 + 1)) s_msaa_hr_keep = 0;
+     hr_begin(0);
+     glDisable(GL_BLEND);
+     p_glUseProgram(s_blit_prog);
+@@ -1669,6 +2093,7 @@ static void flush_cpu_upload(void) {
+         plain_stencil(1); p_glUniform1i(s_uBlitPass, 2); glDrawArrays(GL_TRIANGLES, 0, 6);
+     }
+     hr_end();
++    s_msaa_hr_keep = 0;
+     hiw_mirror_uploads(rects, nrects);
+     if (diag) s_rt_up_diag[5] += SDL_GetPerformanceCounter() - draw_t0;
+ }
+@@ -1859,6 +2284,22 @@ static void rebuild_mask_stencils(void) {
  
  /* ---- windowed high-resolution surface: mirror plumbing ------------------ */
  static int hiw_on(void) { return s_hiw && s_hiw_n > 0; }
@@ -2210,7 +2717,126 @@ index 44ac6bbb..ac465a65 100644
  
  /* The first tile that holds all of [x0, x1), or NULL. */
  static const HiwTile *hiw_tile_holding(int x0, int x1) {
-@@ -2308,6 +2380,27 @@ static void mark_prim_dirty(const int *xs, const int *ys, int n, int textured) {
+@@ -2163,13 +2604,38 @@ static const HiwTile *hiw_ensure(int x0, int x1) {
+ }
+ 
+ /* ---- coherency: hr FBO -> raw mirror (pack) ------------------------------ */
++static void pack_rect(int x, int y, int w, int h);
++/* Set by flush_pack_if_sampling while the sampled page / CLUT lies outside
++ * the hr MSAA session's region: the pack may then leave that region dirty
++ * (its pixels are still in the shadow) instead of resolving it. */
++static int s_msaa_pack_outside = 0;
+ static void pack_flush(void) {
+     if (!s_raster_ok || !s_pack_dirty.set) return;
+     hiw_flush_queue();   /* queued window draws sample the raw mirror as it is now */
+     int x = s_pack_dirty.x0, y = s_pack_dirty.y0;
+     int w = s_pack_dirty.x1 - s_pack_dirty.x0 + 1;
+     int h = s_pack_dirty.y1 - s_pack_dirty.y0 + 1;
++    const MsaaSess *m = &s_ms[MS_HR];
++    if (s_msaa_pack_outside && m->active && !msaa_hr_disjoint(x, y, w, h)) {
++        int S = s_hr_scale;
++        int rx0 = m->ox / S, ry0 = m->oy / S;
++        int rx1 = (m->ox + m->w) / S, ry1 = (m->oy + m->h) / S;   /* exclusive */
++        int ix0 = x > rx0 ? x : rx0, iy0 = y > ry0 ? y : ry0;
++        int ix1 = x + w < rx1 ? x + w : rx1, iy1 = y + h < ry1 ? y + h : ry1;
++        rect_clear(&s_pack_dirty);
++        s_msaa_hr_keep = 1;
++        if (iy0 > y)     pack_rect(x, y, w, iy0 - y);                 /* below */
++        if (y + h > iy1) pack_rect(x, iy1, w, y + h - iy1);           /* above */
++        if (ix0 > x)     pack_rect(x, iy0, ix0 - x, iy1 - iy0);       /* left  */
++        if (x + w > ix1) pack_rect(ix1, iy0, x + w - ix1, iy1 - iy0); /* right */
++        s_msaa_hr_keep = 0;
++        rect_add(&s_pack_dirty, ix0, iy0, ix1 - 1, iy1 - 1);          /* still in the shadow */
++        return;
++    }
+     rect_clear(&s_pack_dirty);
++    pack_rect(x, y, w, h);
++}
++static void pack_rect(int x, int y, int w, int h) {
+     coh_record(GL_COH_PACK, x, y, x + w - 1, y + h - 1);
+ 
+     p_glBindFramebuffer(PSXGL_FRAMEBUFFER, s_raw_fbo);
+@@ -2197,19 +2663,16 @@ static void flush_pack_if_sampling(int tpage_x, int tpage_y, int depth,
+                                    int clut_x, int clut_y) {
+     if (!s_pack_dirty.set) return;
+     int page_w = depth == 0 ? 64 : depth == 1 ? 128 : 256;  /* VRAM columns */
++    int cn = depth == 0 ? 16 : depth == 1 ? 256 : 0;
+     if (rect_intersects(&s_pack_dirty, tpage_x, tpage_y,
+-                        tpage_x + page_w - 1, tpage_y + 255)) {
++                        tpage_x + page_w - 1, tpage_y + 255) ||
++        (cn && rect_intersects(&s_pack_dirty, clut_x, clut_y, clut_x + cn - 1, clut_y))) {
+         flush_flat_batch();
+         flush_tex_batch();   /* queued draws are part of s_pack_dirty — realise them before packing */
+-        pack_flush(); return;
+-    }
+-    if (depth <= 1) {
+-        int n = depth == 0 ? 16 : 256;
+-        if (rect_intersects(&s_pack_dirty, clut_x, clut_y, clut_x + n - 1, clut_y)) {
+-            flush_flat_batch();
+-            flush_tex_batch();
+-            pack_flush();
+-        }
++        s_msaa_pack_outside = msaa_hr_disjoint(tpage_x, tpage_y, page_w, 256) &&
++                              (!cn || msaa_hr_disjoint(clut_x, clut_y, cn, 1));
++        pack_flush();
++        s_msaa_pack_outside = 0;
+     }
+ }
+ 
+@@ -2251,6 +2714,52 @@ static void ensure_cpu(void) {
+ 
+ }
+ 
++/* A CPU read of [x, x+w) x [y, y+h) (native). While an hr MSAA session is
++ * open and the read lies outside its region, read back everything dirty
++ * except that region, which stays dirty (its pixels are in the shadow) until
++ * a read that needs it resolves the session. Otherwise as ensure_cpu. */
++static void ensure_cpu_rect(int x, int y, int w, int h) {
++    extern int psx_netplay_active(void);
++    const MsaaSess *m = &s_ms[MS_HR];
++    if (!s_raster_ok || !s_gpu_dirty || !m->active || !s_cpu_dirty.set ||
++        s_cpu_auth_dual || psx_netplay_active() ||
++        !msaa_hr_disjoint(x, y, w, h)) { ensure_cpu(); return; }
++    flush_flat_batch();
++    flush_tex_batch();
++    flush_cpu_upload();
++    if (!m->active || !msaa_hr_disjoint(x, y, w, h)) { ensure_cpu(); return; }
++    int S = s_hr_scale;
++    int rx0 = m->ox / S, ry0 = m->oy / S;
++    int rx1 = (m->ox + m->w) / S, ry1 = (m->oy + m->h) / S;   /* exclusive */
++    int cx = s_cpu_dirty.x0, cy = s_cpu_dirty.y0;
++    int cw = s_cpu_dirty.x1 - cx + 1, ch = s_cpu_dirty.y1 - cy + 1;
++    if (msaa_hr_disjoint(cx, cy, cw, ch)) { ensure_cpu(); return; }
++    int ix0 = cx > rx0 ? cx : rx0, iy0 = cy > ry0 ? cy : ry0;
++    int ix1 = cx + cw < rx1 ? cx + cw : rx1, iy1 = cy + ch < ry1 ? cy + ch : ry1;
++    s_msaa_pack_outside = 1;
++    pack_flush();
++    s_msaa_pack_outside = 0;
++    int pr[4][4] = {
++        { cx, cy, cw, iy0 - cy },                  /* below */
++        { cx, iy1, cw, cy + ch - iy1 },            /* above */
++        { cx, iy0, ix0 - cx, iy1 - iy0 },          /* left  */
++        { ix1, iy0, cx + cw - ix1, iy1 - iy0 },    /* right */
++    };
++    p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, s_raw_fbo);
++    glPixelStorei(PSXGL_PACK_ROW_LENGTH, VRAM_W);
++    for (int i = 0; i < 4; i++) {
++        if (pr[i][2] <= 0 || pr[i][3] <= 0) continue;
++        glReadPixels(pr[i][0], pr[i][1], pr[i][2], pr[i][3], PSXGL_RED_INTEGER,
++                     GL_UNSIGNED_SHORT, s_vram + (size_t)pr[i][1] * VRAM_W + pr[i][0]);
++        coh_record(GL_COH_ENSURE, pr[i][0], pr[i][1], pr[i][0] + pr[i][2] - 1,
++                   pr[i][1] + pr[i][3] - 1);
++    }
++    glPixelStorei(PSXGL_PACK_ROW_LENGTH, 0);
++    p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, 0);
++    rect_clear(&s_cpu_dirty);
++    rect_add(&s_cpu_dirty, ix0, iy0, ix1 - 1, iy1 - 1);   /* s_gpu_dirty stays set */
++}
++
+ /* ---- GPU primitives ------------------------------------------------------ */
+ 
+ static uint64_t s_scene_prims = 0;     /* frame_perf: scene primitives submitted (pre double-draw) */
+@@ -2308,6 +2817,27 @@ static void mark_prim_dirty(const int *xs, const int *ys, int n, int textured) {
   * boundary (MMX6: draw area alternates y=0/y=240, both bands in ONE wide
   * surface) bleed into the OTHER band's rows — presented one frame later as
   * top/bottom edge flicker (16:9 GL only). */
@@ -2238,7 +2864,7 @@ index 44ac6bbb..ac465a65 100644
  static void wide_target_begin(int dx, GLint uXoff, GLint uXhalf) {
      if (s_ws_ablate != 3)   /* ablate 3: no FBO rebind (draws land in hr — perf probe) */
          p_glBindFramebuffer(PSXGL_FRAMEBUFFER, g_wide_cur);
-@@ -2327,7 +2420,9 @@ static void wide_target_begin(int dx, GLint uXoff, GLint uXhalf) {
+@@ -2327,7 +2857,9 @@ static void wide_target_begin(int dx, GLint uXoff, GLint uXhalf) {
          if (sy < 0) { sh += sy; sy = 0; }
          if (sy + sh > VRAM_H) sh = VRAM_H - sy;
          if (sh < 0) sh = 0;
@@ -2249,7 +2875,20 @@ index 44ac6bbb..ac465a65 100644
      }
      p_glUniform1f(uXoff, (float)dx);
      p_glUniform1f(uXhalf, (float)g_wide_w / 2.0f);
-@@ -2454,6 +2549,28 @@ static int   s_tb_semi = -2;
+@@ -2337,8 +2869,10 @@ static void wide_target_end(GLint uXoff, GLint uXhalf) {
+         p_glUniform1f(uXoff == s_tex_uXoff ? s_tex_uShift : s_geo_uShift, s_shift_hr);
+     p_glUniform1f(uXoff, 0.0f);
+     p_glUniform1f(uXhalf, 512.0f);
+-    if (s_ws_ablate != 3)
+-        p_glBindFramebuffer(PSXGL_FRAMEBUFFER, s_hr_fbo);
++    if (s_ws_ablate != 3) {
++        if (s_msaa_route) fb_raw(PSXGL_FRAMEBUFFER, s_ms[MS_HR].fbo);
++        else p_glBindFramebuffer(PSXGL_FRAMEBUFFER, s_hr_fbo);
++    }
+ }
+ 
+ extern int psx_ws_prim_is_tagged(void);   /* gpu.c: is the current GP0 prim sprite-tagged? */
+@@ -2454,6 +2988,28 @@ static int   s_tb_semi = -2;
  static int   s_tb_mask = 0, s_tb_filter = 0;
  static GLuint s_tb_bank_tex;
  static int   s_tb_twin[4] = {0, 0, 0, 0};
@@ -2278,7 +2917,7 @@ index 44ac6bbb..ac465a65 100644
  static uint64_t s_batch_total = 0, s_batch_reason[7];
  
  void gl_renderer_batch_diag(uint64_t out[8]) {
-@@ -2595,6 +2712,8 @@ typedef struct {
+@@ -2595,6 +3151,8 @@ typedef struct {
      GLuint  wfbo;            /* native-wide mirror target, 0: none */
      int     wdx;             /* its x shift (wide_dx()) */
      float   wscale, wcenter; /* its backdrop stretch (wide_bd_scale) */
@@ -2287,7 +2926,7 @@ index 44ac6bbb..ac465a65 100644
  } HiCmd;
  static HiCmd  *s_hq = NULL;
  static int     s_hq_n = 0, s_hq_cap = 0;
-@@ -2682,8 +2801,11 @@ static int hiw_enqueue_geo(const float *verts, int nverts, int semi, int mask,
+@@ -2682,32 +3240,78 @@ static int hiw_enqueue_geo(const float *verts, int nverts, int semi, int mask,
   * the state wide_target_begin sets (full-width scissor, the draw area's rows,
   * the S sample-grid shift) plus each entry's shift and backdrop stretch. */
  static void hiw_replay_wide(void) {
@@ -2300,7 +2939,48 @@ index 44ac6bbb..ac465a65 100644
      for (int i = 0; i < s_hq_n; i++) {
          const HiCmd *c = &s_hq[i];
          if (!c->wfbo) continue;
-@@ -2693,10 +2815,10 @@ static void hiw_replay_wide(void) {
+         if (!any) { gl_perf_mirror_begin(); any = 1; }
+-        if (c->wfbo != bound) {
+-            p_glBindFramebuffer(PSXGL_FRAMEBUFFER, c->wfbo);
++        /* MSAA: a native-depth (3D scene) batch draws into the surface's
++         * multisampled shadow over the draw area's rows (full width), and so
++         * does whatever follows inside those rows until something else
++         * touches the surface (see MsaaSess). */
++        GLuint want = c->wfbo;
++        {
++            MsaaSess *m = &s_ms[MS_WIDE];
++            int ry0 = c->ay0 < 0 ? 0 : c->ay0;
++            int ry1 = c->ay1 > VRAM_H - 1 ? VRAM_H - 1 : c->ay1;
++            const int nd = c->kind == HQ_TEX && c->nd;
++            const int start = nd || (s_msaa_scene > 0 &&
++                                     (ry1 - ry0 + 1) * S == s_msaa_scene_h[MS_WIDE]);
++            if (nd) s_msaa_scene_h[MS_WIDE] = (ry1 - ry0 + 1) * S;
++            if (ry1 >= ry0 && (m->active || (start && msaa_samples()))) {
++                int oy = ry0 * S, h = (ry1 - ry0 + 1) * S;
++                if (m->active && m->surf_fbo == c->wfbo && oy >= m->oy &&
++                    oy + h <= m->oy + m->h) {
++                    want = m->fbo;
++                } else if (start) {
++                    GLuint wt = 0;
++                    for (int k = 0; k < WIDE_MAX_SURF; k++)
++                        if (s_wide_fbo[k] == c->wfbo) { wt = s_wide_tex[k]; break; }
++                    if (depth_on) {
++                        glDisable(GL_DEPTH_TEST);
++                        glDepthMask(GL_TRUE);
++                        p_glUseProgram(s_tex_prog);
++                        p_glUniform1i(s_tex_uZmode, 0);
++                        depth_on = 0;
++                    }
++                    if (msaa_begin(MS_WIDE, c->wfbo, wt, 0, oy, g_wide_w * S, h)) {
++                        want = m->fbo;
++                        bound = 0;   /* its copy changed program/VAO: redo the setup */
++                    }
++                }
++            }
++        }
++        if (want != bound) {
++            if (want != c->wfbo) fb_raw(PSXGL_FRAMEBUFFER, want);
++            else p_glBindFramebuffer(PSXGL_FRAMEBUFFER, c->wfbo);
              glViewport(0, 0, g_wide_w * S, VRAM_H * S);
              glEnable(GL_SCISSOR_TEST);
              p_glUseProgram(s_geo_prog);
@@ -2313,7 +2993,11 @@ index 44ac6bbb..ac465a65 100644
              p_glUniform1f(s_tex_uXhalf, (float)g_wide_w / 2.0f);
              p_glUniform1i(s_uVram, 0);
              p_glActiveTexture(PSXGL_TEXTURE0);
-@@ -2707,7 +2829,13 @@ static void hiw_replay_wide(void) {
+-            bound = c->wfbo;
++            bound = want;
+             cur = 0;
+         }
+         int sy = c->ay0, sh = c->ay1 - c->ay0 + 1;
          if (sy < 0) { sh += sy; sy = 0; }
          if (sy + sh > VRAM_H) sh = VRAM_H - sy;
          if (sh < 0) sh = 0;
@@ -2328,7 +3012,7 @@ index 44ac6bbb..ac465a65 100644
          if (c->kind == HQ_TEX) {
              if (cur != HQ_TEX) {
                  p_glUseProgram(s_tex_prog);
-@@ -2715,6 +2843,25 @@ static void hiw_replay_wide(void) {
+@@ -2715,6 +3319,25 @@ static void hiw_replay_wide(void) {
                  p_glBindBuffer(PSXGL_ARRAY_BUFFER, s_tex_vbo);
                  cur = HQ_TEX;
              }
@@ -2354,7 +3038,7 @@ index 44ac6bbb..ac465a65 100644
              p_glUniform1f(s_tex_uXoff, (float)c->wdx);
              p_glUniform1f(s_tex_uXscale, c->wscale);
              p_glUniform1f(s_tex_uXcenter, c->wcenter);
-@@ -2726,6 +2873,14 @@ static void hiw_replay_wide(void) {
+@@ -2726,6 +3349,14 @@ static void hiw_replay_wide(void) {
                             s_hq_v + c->vfirst, PSXGL_STREAM_DRAW);
              tex_draw_passes_ex(c->vcount, c->semi, c->mask, c->check, 0);
          } else {
@@ -2369,7 +3053,7 @@ index 44ac6bbb..ac465a65 100644
              if (cur != HQ_GEO) {
                  p_glUseProgram(s_geo_prog);
                  p_glBindVertexArray(s_geo_vao);
-@@ -2743,6 +2898,12 @@ static void hiw_replay_wide(void) {
+@@ -2743,6 +3374,12 @@ static void hiw_replay_wide(void) {
          }
      }
      if (!any) return;
@@ -2382,7 +3066,7 @@ index 44ac6bbb..ac465a65 100644
      p_glUseProgram(s_geo_prog);
      p_glUniform1f(s_geo_uXscale, 1.0f);
      p_glUniform1f(s_geo_uXcenter, 0.0f);
-@@ -2757,7 +2918,7 @@ static void hiw_replay_wide(void) {
+@@ -2757,7 +3394,7 @@ static void hiw_replay_wide(void) {
   * command touches is not bound. */
  static void hiw_flush_queue(void) {
      if (s_hq_n == 0) return;
@@ -2391,7 +3075,15 @@ index 44ac6bbb..ac465a65 100644
      int S = s_out_scale;
      s_hq_flushes++;
      for (int t = 0; t < s_hiw_n; t++) {
-@@ -2851,6 +3012,34 @@ static void flush_tex_batch(void) {
+@@ -2839,6 +3476,7 @@ static void flush_tex_batch(void) {
+     double cw_t0 = cw_ms();
+     s_cw_batches++; s_batch_total++; s_cw_flush_depth++;
+ 
++    msaa_hr_route(s_tb_nd != 0);
+     hr_begin(1);
+     p_glUseProgram(s_tex_prog);
+     p_glActiveTexture(PSXGL_TEXTURE0);
+@@ -2851,6 +3489,34 @@ static void flush_tex_batch(void) {
      p_glBindBuffer(PSXGL_ARRAY_BUFFER, s_tex_vbo);
      p_glBufferData(PSXGL_ARRAY_BUFFER, (ptrdiff_t)(nverts * TEXV * sizeof(float)), s_tb, PSXGL_STREAM_DRAW);
  
@@ -2426,7 +3118,7 @@ index 44ac6bbb..ac465a65 100644
      tex_batch_draw_passes(nverts, semi);
  
      /* Native-wide mirror — skipped for a batch fully inside the 4:3 frame (its
-@@ -2862,7 +3051,12 @@ static void flush_tex_batch(void) {
+@@ -2862,7 +3528,12 @@ static void flush_tex_batch(void) {
      /* Windowed high-resolution surface: the same batch at S, queued and
       * replayed in one render pass at the next sync point (see s_hq), with its
       * native-wide mirror. No-op unless that mode is engaged. */
@@ -2440,7 +3132,7 @@ index 44ac6bbb..ac465a65 100644
  
      if (mirror) {   /* native-wide mirror */
          int dx = wide_dx();
-@@ -2870,15 +3064,43 @@ static void flush_tex_batch(void) {
+@@ -2870,15 +3541,43 @@ static void flush_tex_batch(void) {
          gl_perf_mirror_begin();
          wide_target_begin(dx, s_tex_uXoff, s_tex_uXhalf);
          wide_set_bd_scale(s_tex_uXscale, s_tex_uXcenter);
@@ -2484,7 +3176,7 @@ index 44ac6bbb..ac465a65 100644
  /* Flat / gouraud GEO batch — MotK title/char-select starfields issue ~30k/s
   * GP0(68h) 1x1 dots; each was two immediate gpu_triangle draws (BufferData +
   * DrawArrays each). Coalesce opaque/semi-uniform tris into one draw. */
-@@ -2936,6 +3158,9 @@ static void flush_flat_batch(void) {
+@@ -2936,9 +3635,13 @@ static void flush_flat_batch(void) {
      if (s_fb_n == 0) return;
      int nverts = s_fb_n, semi = s_fb_semi, mask = s_fb_mask, nl = s_fbl_n;
      GLenum fmode = s_fb_mode;
@@ -2494,7 +3186,11 @@ index 44ac6bbb..ac465a65 100644
      s_fb_n = 0;
      s_fbl_n = 0;
  
-@@ -2953,7 +3178,8 @@ static void flush_flat_batch(void) {
++    msaa_hr_route(0);   /* inside a 3D scene's frames: the MSAA shadow */
+     hr_begin(1);
+     if (semi >= 0) apply_psx_blend(semi); else glDisable(GL_BLEND);
+     mask_stencil(mask);
+@@ -2953,7 +3656,8 @@ static void flush_flat_batch(void) {
      else glDrawArrays(fmode, 0, nverts);
      int mirror = g_wide_cur && !s_wide_suppress && s_ws_ablate != 1 &&
                   !(!g_ws_bd_stretch_on && mirror_flat_batch_center_only(nverts));
@@ -2504,7 +3200,7 @@ index 44ac6bbb..ac465a65 100644
  
      if (mirror) {
          int dx = wide_dx();
-@@ -3123,6 +3349,7 @@ static void gpu_geometry(GLenum mode, const int *xs, const int *ys,
+@@ -3123,6 +3827,7 @@ static void gpu_geometry(GLenum mode, const int *xs, const int *ys,
          if (is_line && s_hr_scale > 1) {
              draw_mode = GL_TRIANGLES; draw_verts = quad; draw_n = 6;
          }
@@ -2512,7 +3208,7 @@ index 44ac6bbb..ac465a65 100644
          hr_begin(1);
          if (semi >= 0) apply_psx_blend(semi); else glDisable(GL_BLEND);
          mask_stencil(s_mask_set);
-@@ -3220,6 +3447,13 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
+@@ -3220,6 +3925,13 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
                                    int semi, const int *lim) {
      int lim_buf[4];
      int uv_buf[6];
@@ -2526,7 +3222,7 @@ index 44ac6bbb..ac465a65 100644
      if (!lim) {
          /* Poly path: exact sampled bounds from the ORIGINAL uvs, then the
           * center-sampling mirror compensation (rect prims arrive with their
-@@ -3275,7 +3509,30 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
+@@ -3275,7 +3987,30 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
           * cannot alias a render target, keeps painter order, and still splits
           * on opaque transitions, bank/state changes, masking or subtraction. */
          int isolate = semi >= 0 &&
@@ -2558,7 +3254,7 @@ index 44ac6bbb..ac465a65 100644
          int reason = -1;
          if (s_tb_n > 0) {
              if (s_tb_bank_tex != s_selected_bank_tex) reason = 0;
-@@ -3284,6 +3541,7 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
+@@ -3284,6 +4019,7 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
              else if (s_mask_set != s_tb_mask) reason = 2;
              else if (s_tex_filter != s_tb_filter) reason = 3;
              else if (gate != s_tb_gate) reason = 4;
@@ -2566,7 +3262,7 @@ index 44ac6bbb..ac465a65 100644
              else if (twx != s_tb_twin[0] || twy != s_tb_twin[1] ||
                       tox != s_tb_twin[2] || toy != s_tb_twin[3]) reason = 5;
          }
-@@ -3295,13 +3553,19 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
+@@ -3295,13 +4031,19 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
          if (s_tb_n == 0) {            /* opening a batch: capture its keyed state */
              s_tb_semi = batch_semi; s_tb_mask = s_mask_set; s_tb_filter = s_tex_filter; s_tb_gate = gate;
              s_tb_bank_tex = s_selected_bank_tex;
@@ -2587,7 +3283,7 @@ index 44ac6bbb..ac465a65 100644
              vp[4] = col[i*3+0];     vp[5] = col[i*3+1];     vp[6] = col[i*3+2];   vp[7] = 1.0f;
              vp[8]  = (float)base_x;  vp[9]  = (float)base_y;        /* a_tpage  */
              vp[10] = (float)clut_x;  vp[11] = (float)clut_y;        /* a_clut   */
-@@ -3310,6 +3574,16 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
+@@ -3310,6 +4052,16 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
              vp[16] = (float)lim[2];  vp[17] = (float)lim[3];
              vp[18] = semi >= 0 ? (float)(semi + 1) : 0.0f;          /* a_semi code */
              vp[19] = s_pq_valid ? s_pq[i] : 0.0f;                   /* a_q; 0 = affine */
@@ -2604,7 +3300,7 @@ index 44ac6bbb..ac465a65 100644
          }
          s_tb_n += 3;
          if (isolate) flush_tex_batch();   /* draw this semi prim alone, in submission order */
-@@ -3388,7 +3662,13 @@ static void gpu_flat_rect(int x,int y,int w,int h,uint16_t c,int semi) {
+@@ -3388,7 +4140,13 @@ static void gpu_flat_rect(int x,int y,int w,int h,uint16_t c,int semi) {
              hiw_flush_queue();   /* windowed: queued wide mirrors land first */
              hr_begin(0);
              gl_perf_mirror_begin();
@@ -2619,7 +3315,40 @@ index 44ac6bbb..ac465a65 100644
              gl_perf_mirror_end();
              hr_end();
          }
-@@ -3595,6 +3875,22 @@ static void glb_set_precise_triangle(int enabled,
+@@ -3443,6 +4201,8 @@ static void gpu_fill(int x,int y,int w,int h,uint16_t c) {
+     if (x + w > VRAM_W) { w1 = VRAM_W - x; w2 = w - w1; }
+     if (y + h > VRAM_H) { h1 = VRAM_H - y; h2 = h - h1; }
+ 
++    s_msaa_hr_keep = msaa_hr_disjoint(x, y, w1, h1) && msaa_hr_disjoint(0, y, w2, h1) &&
++                     msaa_hr_disjoint(x, 0, w1, h2) && msaa_hr_disjoint(0, 0, w2, h2);
+     p_glBindFramebuffer(PSXGL_FRAMEBUFFER, s_hr_fbo);
+     glViewport(0, 0, VRAM_W * s_hr_scale, VRAM_H * s_hr_scale);
+     glEnable(GL_SCISSOR_TEST);
+@@ -3458,6 +4218,7 @@ static void gpu_fill(int x,int y,int w,int h,uint16_t c) {
+     }
+     glDisable(GL_SCISSOR_TEST);
+     p_glBindFramebuffer(PSXGL_FRAMEBUFFER, 0);
++    s_msaa_hr_keep = 0;
+     if (!s_cpu_auth_dual)
+         s_gpu_dirty = 1;
+     coh_record(GL_COH_FILL, x, y, x + w - 1, y + h - 1);
+@@ -3489,6 +4250,7 @@ static void gpu_copy_rect(int sx,int sy,int dx,int dy,int w,int h) {
+      * high-resolution window stages its S-scaled source in a scratch of its
+      * own (hiw_mirror_copy), so this one never grows past the hr surface. */
+     if (!scratch_ensure(w * S, h * S)) return;
++    s_msaa_hr_keep = msaa_hr_disjoint(sx, sy, w, h) && msaa_hr_disjoint(dx, dy, w, h);
+     p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, s_hr_fbo);
+     p_glBindFramebuffer(PSXGL_DRAW_FRAMEBUFFER, s_scratch_fbo);
+     glDisable(GL_SCISSOR_TEST);
+@@ -3521,6 +4283,7 @@ static void gpu_copy_rect(int sx,int sy,int dx,int dy,int w,int h) {
+     mask_stencil(s_mask_set); p_glUniform1i(s_uBlitPass, 1); glDrawArrays(GL_TRIANGLES, 0, 6);
+     mask_stencil(1);          p_glUniform1i(s_uBlitPass, 2); glDrawArrays(GL_TRIANGLES, 0, 6);
+     hr_end();
++    s_msaa_hr_keep = 0;
+     hiw_mirror_copy(sx, sy, dx, dy, w, h);   /* scratch still holds the 1x source */
+ 
+     rect_add(&s_pack_dirty, dx, dy, dx + w - 1, dy + h - 1);
+@@ -3595,6 +4358,22 @@ static void glb_set_precise_triangle(int enabled,
      }
      sw_set_precise_triangle(enabled, x0,y0, x1,y1, x2,y2);
  }
@@ -2642,7 +3371,7 @@ index 44ac6bbb..ac465a65 100644
  static void glb_set_perspective_triangle(int enabled, float q0, float q1, float q2) {
      s_pq_valid = (enabled && q0 > 0.0f && q1 > 0.0f && q2 > 0.0f) ? 1 : 0;
      s_pq[0] = q0; s_pq[1] = q1; s_pq[2] = q2;
-@@ -3611,7 +3907,7 @@ static void glb_set_draw_offset(int x,int y) { flush_flat_batch(); flush_tex_bat
+@@ -3611,7 +4390,7 @@ static void glb_set_draw_offset(int x,int y) { flush_flat_batch(); flush_tex_bat
   * SW @ 1× for authority, then GPU @ s_out_scale for present quality. */
  /* The sub-pixel / perspective override describes exactly one triangle; drop it
   * once that triangle has been submitted so a later prim can never inherit it. */
@@ -2651,7 +3380,37 @@ index 44ac6bbb..ac465a65 100644
  
  static void glb_draw_flat_triangle(int x0,int y0,int x1,int y1,int x2,int y2,uint16_t col) {
      if (s_cpu_auth_dual || !s_raster_ok)
-@@ -4229,6 +4525,7 @@ static int init_gpu_raster(void) {
+@@ -3825,7 +4604,7 @@ static void glb_vram_write(int x,int y,uint16_t px){
+     /* Point pokes are never MDEC frames — always stage to FBO. */
+     up_add(x & (VRAM_W-1), y & (VRAM_H-1), x & (VRAM_W-1), y & (VRAM_H-1));
+ }
+-static uint16_t glb_vram_read(int x,int y){ ensure_cpu(); return sw_vram_read(x,y); }
++static uint16_t glb_vram_read(int x,int y){ ensure_cpu_rect(x & (VRAM_W - 1), y & (VRAM_H - 1), 1, 1); return sw_vram_read(x,y); }
+ static void glb_vram_transfer_in(int x,int y,int w,int h,const uint16_t *d){
+     if (pass_refuse_write("upload", x, y, w, h)) return;
+     sw_vram_transfer_in(x,y,w,h,d);
+@@ -3850,7 +4629,11 @@ static void glb_vram_transfer_in(int x,int y,int w,int h,const uint16_t *d){
+     up_add_transfer(x, y, w, h);   /* exact touched rects, incl. per-pixel wrap */
+     coh_record(GL_COH_UPLOAD, x, y, x+w-1, y+h-1);
+ }
+-static void glb_vram_transfer_out(int x,int y,int w,int h,uint16_t *d){ ensure_cpu(); sw_vram_transfer_out(x,y,w,h,d); }
++static void glb_vram_transfer_out(int x,int y,int w,int h,uint16_t *d){
++    /* a wrapping read checks the whole VRAM */
++    if (x < 0 || y < 0 || x + w > VRAM_W || y + h > VRAM_H) ensure_cpu(); else ensure_cpu_rect(x, y, w, h);
++    sw_vram_transfer_out(x,y,w,h,d);
++}
+ 
+ /* ---- context init / present -------------------------------------------- */
+ static void upload_present_tex(const uint32_t *pixels, int w, int h, int linear) {
+@@ -4105,6 +4888,7 @@ static int init_gpu_raster(void) {
+          * above); =1 forces it at any scale above 1 (testing). */
+         s_hiw = 0;
+         memset(s_hiw_t, 0, sizeof s_hiw_t);   /* the old context took the surfaces */
++        msaa_ctx_reset();
+         s_hiw_n = 0;
+         s_hiw_last_x0 = s_hiw_last_x1 = 0;
+         s_hiw_scratch_tex = s_hiw_scratch_fbo = 0;
+@@ -4229,6 +5013,7 @@ static int init_gpu_raster(void) {
      s_geo_uXoff  = p_glGetUniformLocation(s_geo_prog, "u_xoff");
      s_geo_uXhalf = p_glGetUniformLocation(s_geo_prog, "u_xhalf");
      s_tex_uXoff  = p_glGetUniformLocation(s_tex_prog, "u_xoff");
@@ -2659,7 +3418,7 @@ index 44ac6bbb..ac465a65 100644
      s_tex_uXhalf = p_glGetUniformLocation(s_tex_prog, "u_xhalf");
      s_geo_uXscale  = p_glGetUniformLocation(s_geo_prog, "u_xscale");
      s_geo_uXcenter = p_glGetUniformLocation(s_geo_prog, "u_xcenter");
-@@ -4298,6 +4595,12 @@ static int init_gpu_raster(void) {
+@@ -4298,6 +5083,12 @@ static int init_gpu_raster(void) {
          p_glVertexAttribPointer(7, 4, GL_FLOAT, GL_FALSE, st, (void*)(14*sizeof(float))); p_glEnableVertexAttribArray(7); /* limits */
          p_glVertexAttribPointer(8, 1, GL_FLOAT, GL_FALSE, st, (void*)(18*sizeof(float))); p_glEnableVertexAttribArray(8); /* semi   */
          p_glVertexAttribPointer(9, 1, GL_FLOAT, GL_FALSE, st, (void*)(19*sizeof(float))); p_glEnableVertexAttribArray(9); /* q      */
@@ -2672,7 +3431,7 @@ index 44ac6bbb..ac465a65 100644
      }
  
      p_glGenVertexArrays(1, &s_blit_vao);
-@@ -7003,6 +7306,8 @@ static const GpuRenderBackend GL_BACKEND = {
+@@ -7003,6 +7794,8 @@ static const GpuRenderBackend GL_BACKEND = {
      .set_texture_window = glb_set_texture_window, .set_color_modulation = glb_set_color_modulation,
      .set_precise_triangle = glb_set_precise_triangle,
      .set_perspective_triangle = glb_set_perspective_triangle,
@@ -3573,7 +4332,7 @@ index 0dc8e173..a147bcdb 100644
      if (!handle) return 0;
      auto* reader = static_cast<PS1::ISOReader*>(handle);
 diff --git a/runtime/src/main.cpp b/runtime/src/main.cpp
-index a5241863..43f3a8c1 100644
+index a5241863..1a83979a 100644
 --- a/runtime/src/main.cpp
 +++ b/runtime/src/main.cpp
 @@ -16,6 +16,7 @@
@@ -3710,7 +4469,17 @@ index a5241863..43f3a8c1 100644
      /* §63: guest SIO came from the snap — drop Live pad-edge trackers. */
      psx_netplay_on_rb_snap_loaded();
  }
-@@ -1279,6 +1334,7 @@ static int           g_video_screen   = 0;  /* 0=raw,1=crt,2=composite,3=trinitr
+@@ -1176,7 +1231,8 @@ extern "C" EMSCRIPTEN_KEEPALIVE void psx_web_set_smooth_60fps(int enabled) {
+ 
+ /* [video] options, resolved from the game config (defaults: native + AA). */
+ static int           g_video_scale = 1;     /* internal-resolution SSAA factor */
+-static bool          g_video_aa    = true;  /* linear present filtering */
++static int           g_video_aa    = 1;     /* 0 off; >0 linear present filtering;
++                                              * 2/4/8 also MSAA on the 3D scene */
+ /* FMV present reconstruction (VIDEO_FMV_FILTER_*), pushed to the GL renderer
+  * once the config is resolved. Only consulted while g_video_aa is on. */
+ static int           g_video_fmv_filter = PSXRecompV4::VIDEO_FMV_FILTER_DEFAULT;
+@@ -1279,6 +1335,7 @@ static int           g_video_screen   = 0;  /* 0=raw,1=crt,2=composite,3=trinitr
  static int           g_video_win_w    = 0;    /* 0 = fit the display; see clamp_window_aspect */
  static bool          g_audio_spu_hq   = false; /* SPU float-shadow (env overrides) */
  static int           g_audio_freq     = 44100; /* host device request */
@@ -3718,7 +4487,7 @@ index a5241863..43f3a8c1 100644
  static int           g_auto_skip_fmv  = 0;   /* skip FMVs the instant they're detected */
  /* Local rewind is opt-in: the snap ring is whole-machine state on a frame
   * cadence, too much to charge every host for a feature many never open. */
-@@ -1661,6 +1717,14 @@ extern "C" int psx_mod_set_frame_interpolation_source(uint32_t source) {
+@@ -1661,6 +1718,14 @@ extern "C" int psx_mod_set_frame_interpolation_source(uint32_t source) {
      return 1;
  }
  
@@ -3733,7 +4502,7 @@ index a5241863..43f3a8c1 100644
  extern "C" int psx_mod_set_auto_skip_fmv(int enabled) {
      if (enabled != 0 && enabled != 1) {
          std::fprintf(stderr,
-@@ -2394,6 +2458,61 @@ static std::filesystem::path exe_dir_from_argv(const char* argv0) {
+@@ -2394,6 +2459,61 @@ static std::filesystem::path exe_dir_from_argv(const char* argv0) {
      return exe_dir;
  }
  
@@ -3795,7 +4564,7 @@ index a5241863..43f3a8c1 100644
  static std::filesystem::path resolve_existing_runtime_path(const char* requested,
                                                             const char* argv0) {
      namespace fs = std::filesystem;
-@@ -2834,6 +2953,12 @@ static std::filesystem::path resolve_disc_for_runtime(const std::filesystem::pat
+@@ -2834,6 +2954,12 @@ static std::filesystem::path resolve_disc_for_runtime(const std::filesystem::pat
                                                        const char* disc_override,
                                                        const std::string& game_id,
                                                        const char* argv0) {
@@ -3808,7 +4577,7 @@ index a5241863..43f3a8c1 100644
      if (disc_override && disc_override[0]) {
          std::filesystem::path p = normalize_disc_path_for_launch(disc_override);
          return validate_disc_for_launch(p, game_id) ? p : std::filesystem::path{};
-@@ -3417,7 +3542,7 @@ static void sdl_audio_pump(bool discard_output = false) {
+@@ -3417,7 +3543,7 @@ static void sdl_audio_pump(bool discard_output = false) {
       * (queue full / !drc / no device) while the other kept advancing. */
      const uint32_t bytes_per_frame = sizeof(int16_t) * 2u;
      const bool legacy = audio_legacy_mode();
@@ -3817,7 +4586,7 @@ index a5241863..43f3a8c1 100644
      static int had_audio = 0;
      uint32_t queued = 0;   /* RENDER event b: bytes (legacy) / fill ms (bridge) */
      int host_queue_ok = 0;
-@@ -3471,32 +3596,27 @@ static void sdl_audio_pump(bool discard_output = false) {
+@@ -3471,32 +3597,27 @@ static void sdl_audio_pump(bool discard_output = false) {
       * produced vs 44100/s consumed = recurring ring underruns no +/-0.5%
       * DRC trim could absorb during jitter spikes). */
      extern uint64_t psx_cycle_count;
@@ -3857,7 +4626,7 @@ index a5241863..43f3a8c1 100644
      }
  
      audio_trace_event(AUDIO_EV_RENDER, (uint32_t)frames, queued);
-@@ -3649,6 +3769,17 @@ struct RuntimePerfState {
+@@ -3649,6 +3770,17 @@ struct RuntimePerfState {
  
  static RuntimePerfState g_runtime_perf;
  
@@ -3875,7 +4644,7 @@ index a5241863..43f3a8c1 100644
  static bool runtime_perf_parse_window(const char *text, uint64_t *start,
                                        uint64_t *end) {
      if (!text || !text[0]) return false;
-@@ -3967,6 +4098,12 @@ static AudioGate s_audio_gate = AUDIO_GATE_NORMAL;
+@@ -3967,6 +4099,12 @@ static AudioGate s_audio_gate = AUDIO_GATE_NORMAL;
  
  /* Invoked from the guest-derived VBlank edge (interrupts.c). */
  static void sdl_audio_pump_midframe(void) {
@@ -3888,7 +4657,7 @@ index a5241863..43f3a8c1 100644
      /* Device optional: SPU still advances from guest cycles (netplay-safe). */
      switch (s_audio_gate) {
      case AUDIO_GATE_MUTED:
-@@ -5890,6 +6027,84 @@ done:
+@@ -5890,6 +6028,85 @@ done:
      freeze_heartbeat_set_paused(0);
  }
  
@@ -3959,6 +4728,7 @@ index a5241863..43f3a8c1 100644
 +        sio_set_pad_connected(s, 1);
 +        apply_pad_slot_to_sio(s, p);
 +    }
++    apply_input_override_p2_to_sio();   /* debug server: over port 2 */
 +}
 +
 +extern "C" int psx_mod_state_save(int slot) { return savestate_request_save_protocol(slot); }
@@ -3973,7 +4743,7 @@ index a5241863..43f3a8c1 100644
  static void sample_pad_into_sio(int override) {
      /* Selfcheck fighter mash owns P1 when enabled (headless-safe). */
      if (override < 0) {
-@@ -5897,8 +6112,10 @@ static void sample_pad_into_sio(int override) {
+@@ -5897,8 +6114,10 @@ static void sample_pad_into_sio(int override) {
          if (psx_selfcheck_mash_override(&mash))
              override = (int)mash;
      }
@@ -3984,7 +4754,7 @@ index a5241863..43f3a8c1 100644
          return;
      }
      int n = g_offline_pad_count;
-@@ -5926,6 +6143,7 @@ static void sample_pad_into_sio(int override) {
+@@ -5926,6 +6145,7 @@ static void sample_pad_into_sio(int override) {
                                   0, 0);
          }
      }
@@ -3992,7 +4762,7 @@ index a5241863..43f3a8c1 100644
  }
  
  static void sample_headless_pad_into_sio(int override) {
-@@ -6773,12 +6991,13 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
+@@ -6773,12 +6993,13 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
  
      /* Check debug server input override. */
      int override = debug_server_get_input_override();
@@ -4007,7 +4777,7 @@ index a5241863..43f3a8c1 100644
  #endif
  
      {
-@@ -7082,6 +7301,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
+@@ -7082,6 +7303,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
           * the arm writes SIO once, host-latched, and would not replay. */
          psx_selfcheck_finish_frame(
              (g_offline_pad_count >= 3 && !sio_get_multitap()) ? 1 : 0);
@@ -4015,7 +4785,7 @@ index a5241863..43f3a8c1 100644
      }
      if (!g_headless) update_controller_rumble();
  
-@@ -7101,7 +7321,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
+@@ -7101,7 +7323,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
      int load_run_value = 0;
      static int load_run = 0;
      static int release_run = 0;
@@ -4024,7 +4794,7 @@ index a5241863..43f3a8c1 100644
          !psx_selfcheck_resim_active()) {
          /* Require a short sustained predicate on entry, then retain turbo over
           * a short false gap after it has engaged. Netplay / selfcheck keep
-@@ -7153,7 +7373,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
+@@ -7153,7 +7375,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
      int fmv_skip_active = 0;
      /* Never inject START / poke movie totals under netplay — host-side skip
       * forks peers (and stomps SIO after sealed publish during resim). */
@@ -4033,7 +4803,7 @@ index a5241863..43f3a8c1 100644
          !psx_selfcheck_resim_active()) {
          uint32_t mc = mdec_get_decode_count();
          int mdec_decoding = (mc != s_fmv_skip_last_mdec);
-@@ -7191,6 +7411,8 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
+@@ -7191,6 +7413,8 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
      if (!psx_netplay_is_resimulating() && !psx_selfcheck_resim_active()) {
          sdl_audio_update(fmv_skip_active,
                           turbo_loads_active && g_turbo_audio_sink_enabled);
@@ -4042,7 +4812,7 @@ index a5241863..43f3a8c1 100644
      }
  #endif
  
-@@ -7361,7 +7583,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
+@@ -7361,7 +7585,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
           * vsync-light box). Re-stamp the ring's input mark to measure from here.
           * Self-check record keeps pads boundary-latched (netplay tick
           * semantics) — the mid-frame re-sample would fork the resim. */
@@ -4051,7 +4821,7 @@ index a5241863..43f3a8c1 100644
              SDL_GameControllerUpdate();  /* refresh pad state after the wait */
              SDL_PumpEvents();            /* refresh keyboard state */
              sample_pad_into_sio(override);
-@@ -7408,6 +7630,12 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
+@@ -7408,6 +7632,12 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
       * live every vblank. Frames at/below the watermark are a rewound
       * re-play; hold-last exactly as before so §63 edge-input re-show
       * (pad-log DUP_SIO) stays impossible. */
@@ -4064,7 +4834,17 @@ index a5241863..43f3a8c1 100644
      if (psx_netplay_is_resimulating()) {
          uint32_t rem = psx_netplay_rb_confirmed_remaining();
          uint32_t sim = psx_netplay_sim_tick();
-@@ -7920,6 +8148,7 @@ static void sdl_vblank_present(void) {
+@@ -7549,6 +7779,9 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
+          * do NOT flush_cpu_uploads (MDEC already wrote the CPU mirror; forcing
+          * FBO uploads every frame cut MotK intro from ~50 to ~30 FPS). */
+ #ifndef PSX_SDL_NO_RENDER
++        /* [video] antialiasing 2/4/8: MSAA sample count of the 3D scene
++         * (0/1: none). Cheap; the renderer acts on a change at its next draw. */
++        if (g_gl_active) gl_renderer_set_msaa(g_video_aa > 1 ? g_video_aa : 0);
+         if (g_gl_active && g_gl_fbo_present && !di.depth24 &&
+             !local_viewport_crop) {
+             if (wide_present) {
+@@ -7920,6 +8153,7 @@ static void sdl_vblank_present(void) {
       * further guest progress. Longjmps on success — keeps every resim load
       * on the same VBlank boundary (BB fast-poll tails forked #2 vs #3). */
      psx_selfcheck_flush_load();
@@ -4072,7 +4852,7 @@ index a5241863..43f3a8c1 100644
      if (!ep.do_epilogue)
          return;
      if (!psx_return_to_lobby_requested())
-@@ -7931,6 +8160,8 @@ static void sdl_vblank_present(void) {
+@@ -7931,6 +8165,8 @@ static void sdl_vblank_present(void) {
          return;
      if (psx_netplay_is_resimulating() || psx_netplay_rb_tip_holding())
          return;
@@ -4081,7 +4861,7 @@ index a5241863..43f3a8c1 100644
      if (!gpu_display_is_depth24() && psx_netplay_catchup_budget() > 0) {
          psx_netplay_catchup_consume_frame();
          return;
-@@ -8219,7 +8450,12 @@ namespace {
+@@ -8219,7 +8455,12 @@ namespace {
          // netplay-capable titles; ordinary offline disc verification is
          // strictly serial/header/optional-CRC based.
          if (!id.opened || !id.has_header)                            out->verdict = 3; // bad
@@ -4095,7 +4875,7 @@ index a5241863..43f3a8c1 100644
          else if (id.expected_crc_given && id.crc_computed && !id.crc_matches) out->verdict = 2; // warn
          else if (g_lnch_netplay_available && !id.netplay_ok)         out->verdict = 2; // TOC/cue
          else                                                          out->verdict = 1; // ok
-@@ -13030,6 +13266,7 @@ int main(int argc, char** argv) {
+@@ -13030,6 +13271,7 @@ int main(int argc, char** argv) {
                      gc.netplay_required_disc_fps[i];
              }
              if (!gc.discs.empty()) resolved_disc = gc.discs.front();
@@ -4103,7 +4883,7 @@ index a5241863..43f3a8c1 100644
              if (gc.runtime.has_memcard_dir)  memcard_dir   = gc.runtime.memcard_dir;
              if (gc.runtime.has_window_title) window_title  = gc.runtime.window_title;
              if (gc.runtime.has_debug_port)   debug_port    = gc.runtime.debug_port;
-@@ -13091,6 +13328,9 @@ int main(int argc, char** argv) {
+@@ -13091,6 +13333,9 @@ int main(int argc, char** argv) {
              if (gc.runtime.video_window_width > 0) {
                  g_video_win_w = gc.runtime.video_window_width;
              }
@@ -4113,7 +4893,7 @@ index a5241863..43f3a8c1 100644
              g_video_aa         = gc.runtime.video_antialiasing;
              g_video_texfilter  = gc.runtime.video_texture_filter;
              g_video_fmv_filter = gc.runtime.video_fmv_filter;
-@@ -14203,6 +14443,11 @@ int main(int argc, char** argv) {
+@@ -14203,6 +14448,11 @@ int main(int argc, char** argv) {
                      resolved_disc = cli_disc;
              }
              std::string rui_initial_disc = resolved_disc.string();
@@ -4125,7 +4905,25 @@ index a5241863..43f3a8c1 100644
              std::string rui_title = (game_name.empty() ? std::string("PSX") : game_name)
                                       + " - Launcher";
  
-@@ -14927,6 +15172,7 @@ int main(int argc, char** argv) {
+@@ -14268,7 +14518,7 @@ int main(int argc, char** argv) {
+ #if defined(RECOMP_LAUNCHER_HAS_INTERNAL_RESOLUTION)
+             ls.internal_resolution = seed.internal_resolution;
+ #endif
+-            ls.antialiasing       = seed.antialiasing ? 1 : 0;
++            ls.antialiasing       = PSXRecompV4::video_aa_normalize(seed.antialiasing);
+             ls.texture_filter     = seed.texture_filter;
+             ls.fmv_filter         = cfg_fmv_filter_to_launcher(seed.fmv_filter);
+             ls.geometry_correction   = seed.geometry_correction ? 1 : 0;
+@@ -14567,7 +14817,7 @@ int main(int argc, char** argv) {
+ #if defined(RECOMP_LAUNCHER_HAS_INTERNAL_RESOLUTION)
+                 ir_row_result = ls.internal_resolution;
+ #endif
+-                seed.antialiasing          = ls.antialiasing != 0;     seed.has_antialiasing          = true;
++                seed.antialiasing          = PSXRecompV4::video_aa_normalize(ls.antialiasing); seed.has_antialiasing = true;
+                 seed.geometry_correction   = ls.geometry_correction != 0;
+                 seed.has_geometry_correction = true;
+                 seed.perspective_texturing = ls.perspective_texturing != 0;
+@@ -14927,6 +15177,7 @@ int main(int argc, char** argv) {
      if (game_config_path || disc_override_path || !resolved_disc.empty()) {
          resolved_disc = resolve_disc_for_runtime(
              resolved_disc, disc_override_path, game_id, argv[0]);
@@ -4133,7 +4931,18 @@ index a5241863..43f3a8c1 100644
          if (game_config_path && resolved_disc.empty()) {
              std::fprintf(stderr, "psxrecomp: no disc image selected; exiting.\n");
              return 1;
-@@ -15498,6 +15744,7 @@ session_reboot:
+@@ -15289,7 +15540,9 @@ session_reboot:
+     if (requested_scale > 1 || g_video_texfilter)
+         std::fprintf(stdout,
+                      "psxrecomp: supersampling %dx (antialiasing %s, texture filter %s)\n",
+-                     requested_scale, g_video_aa ? "on" : "off",
++                     requested_scale,
++                     g_video_aa == 8 ? "MSAA 8x" : g_video_aa == 4 ? "MSAA 4x" :
++                     g_video_aa == 2 ? "MSAA 2x" : g_video_aa ? "on" : "off",
+                      g_video_texfilter ? "bilinear" : "nearest");
+     if (g_video_screen != 0)
+         std::fprintf(stdout, "psxrecomp: screen-colour model %s\n",
+@@ -15498,6 +15751,7 @@ session_reboot:
    if (g_headless) {
      audio_trace_init();
      psx_set_midframe_audio_pump(sdl_audio_pump_midframe);
@@ -4141,7 +4950,7 @@ index a5241863..43f3a8c1 100644
      sdl_audio_pump_midframe();
    }
  #endif
-@@ -15597,6 +15844,7 @@ session_reboot:
+@@ -15597,6 +15851,7 @@ session_reboot:
       * depend on a successful host open (Win↔Linux aux/spu fork). Routed
       * through the gated wrapper so turbo mute/sink still apply. */
      psx_set_midframe_audio_pump(sdl_audio_pump_midframe);
@@ -4149,6 +4958,33 @@ index a5241863..43f3a8c1 100644
      /* Establish the cycle-zero audio epoch before the first device deadline.
       * Otherwise the first D-1 quiet-prefix service becomes the epoch and shifts
       * every nominal 768-cycle sample boundary. */
+@@ -16422,7 +16677,7 @@ soft_return_lobby:
+ #if defined(RECOMP_LAUNCHER_HAS_INTERNAL_RESOLUTION)
+         ls.internal_resolution = internal_resolution_for_launcher();
+ #endif
+-        ls.antialiasing = g_video_aa ? 1 : 0;
++        ls.antialiasing = g_video_aa;
+         ls.texture_filter = g_video_texfilter;
+         ls.fmv_filter = cfg_fmv_filter_to_launcher(g_video_fmv_filter);
+         ls.geometry_correction = g_video_geometry_correction ? 1 : 0;
+@@ -16774,7 +17029,7 @@ soft_return_lobby:
+                 us.has_supersampling = true;
+                 us.internal_resolution = ir.save_ir;
+                 us.has_internal_resolution = ir.save_ir != PSX_IR_UNSET;
+-                us.antialiasing = ls.antialiasing != 0;
++                us.antialiasing = PSXRecompV4::video_aa_normalize(ls.antialiasing);
+                 us.has_antialiasing = true;
+                 us.texture_filter = ls.texture_filter;
+                 us.has_texture_filter = true;
+@@ -16851,7 +17106,7 @@ soft_return_lobby:
+             g_video_renderer = ls.renderer;
+             g_video_internal_res = ir.preset;
+             g_video_scale = ir.scale;
+-            g_video_aa = ls.antialiasing;
++            g_video_aa = PSXRecompV4::video_aa_normalize(ls.antialiasing);
+             g_video_texfilter = ls.texture_filter;
+             g_video_fmv_filter = launcher_fmv_filter_to_cfg(ls.fmv_filter);
+             g_video_geometry_correction = ls.geometry_correction ? 1 : 0;
 diff --git a/runtime/src/memory.c b/runtime/src/memory.c
 index 6f63240e..347e6222 100644
 --- a/runtime/src/memory.c

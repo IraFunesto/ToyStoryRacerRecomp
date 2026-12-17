@@ -2375,6 +2375,7 @@ static void model_draw_impl(struct CPUState *cpu, uint32_t address) {
  * sections it draws out of the game's list.
  */
 int tsr_online_local_view(void);   /* tsr_online.c */
+int tsr_online_view_band(int *top, int *bottom, int *screen_bottom, int *cy);
 #define AREA_TABLE    0x800B4D70u
 #define AREA_MODE     0x800A9D48u
 #define CUR_AREA_TBL  0x800A9CACu
@@ -2477,6 +2478,16 @@ static void section_draw_impl(struct CPUState *cpu, uint32_t address) {
         else if (c.ofx > 256.0f + 64.0f) c.vx0 = 256.0f;
         if (c.ofy < 128.0f - 32.0f) c.vy1 = 2.0f * c.ofy;                      /* top half */
         else if (c.ofy > 128.0f + 32.0f) { c.vy0 = c.ofy * (2.0f / 3.0f); c.vy1 = c.ofy * (4.0f / 3.0f); }   /* bottom half */
+        {   /* Online this PC shows its view of the split screen full screen,
+             * moved so that its centre is the screen's (tsr_online_list_hook):
+             * the rows shown are the screen's height around the centre, not
+             * the half's (walls were cut above or below). */
+            int top, bottom, sb, cy;
+            if (tsr_online_view_band(&top, &bottom, &sb, &cy) >= 0 && (c.ofy < 128.0f) == (top < 64)) {
+                const float half = (float)(sb + 1) * 0.5f;
+                c.vy0 = c.ofy - half; c.vy1 = c.ofy + half;
+            }
+        }
         c.vb_on = !(s_debug_mode_addr && rd8(s_debug_mode_addr + 60u) == 1u);   /* debug +60 = 1: off */
     }
     c.ot = ot;
@@ -2747,6 +2758,28 @@ static void billboard_quad(Ctx *c, NVert v[4], uint32_t code, uint16_t tpage, ui
     c->uvlim = 0u;
 }
 
+/* Sprites queued beyond the list's reach. The queue 0x8004EA00(x, y, z, ...)
+ * keeps a sprite's position relative to the camera (scratchpad 0x1F8003C4..CC)
+ * as int16 (position / 32): a battery more than 1048544 units away wrapped
+ * around, so the game only queued them within 640000 (game.toml battery-far
+ * now queues them all). The hook keeps the exact offsets of those that do not
+ * fit; the list's entry (its int16 values, truncated) finds its own here. */
+#define FAR_SPR_MAX 256
+static struct { int32_t x, y, z; } s_far_spr[FAR_SPR_MAX];
+static int s_far_n, s_far_drawn;
+void tsr_native_sprite_queue(struct CPUState *cpu, uint32_t address) {
+    (void)address;
+    if (s_far_drawn) { s_far_n = 0; s_far_drawn = 0; }   /* a new list */
+    const int32_t x = (int32_t)(cpu->gpr[4] - rd32(0x1F8003C4u));
+    const int32_t y = (int32_t)(cpu->gpr[5] - rd32(0x1F8003C8u));
+    const int32_t z = (int32_t)(cpu->gpr[6] - rd32(0x1F8003CCu));
+    if (x == (int16_t)x && y == (int16_t)y && z == (int16_t)z) return;
+    if (s_far_n < FAR_SPR_MAX) {
+        s_far_spr[s_far_n].x = x; s_far_spr[s_far_n].y = y; s_far_spr[s_far_n].z = z;
+        s_far_n++;
+    }
+}
+
 static void sprite_list_impl(struct CPUState *cpu, uint32_t address) {
     (void)address;
     if (!s_enabled || !s_arena_host[0]) return;
@@ -2775,6 +2808,12 @@ static void sprite_list_impl(struct CPUState *cpu, uint32_t address) {
     for (int i = 0; i < count && i < 4096; i++) {
         uint32_t e = list + (uint32_t)i * 28u;
         float vx = (int16_t)rd16(e), vy = (int16_t)rd16(e + 2u), vz = (int16_t)rd16(e + 4u);
+        for (int k = 0; k < s_far_n; k++)   /* a far sprite: its exact offset */
+            if ((int16_t)s_far_spr[k].x == (int16_t)vx && (int16_t)s_far_spr[k].y == (int16_t)vy &&
+                (int16_t)s_far_spr[k].z == (int16_t)vz) {
+                vx = (float)s_far_spr[k].x; vy = (float)s_far_spr[k].y; vz = (float)s_far_spr[k].z;
+                break;
+            }
         int bias = (int16_t)rd16(e + 6u);
         uint32_t t3 = rd32(e + 8u), w12 = rd32(e + 12u);
         uint32_t angle = w12 >> 16, flags = w12 & 0xFu;
@@ -2842,7 +2881,7 @@ static void sprite_list_impl(struct CPUState *cpu, uint32_t address) {
         if (otz < 40) continue;
         int idx = otz + bias;
         if (idx < 0) idx = 0;
-        if ((uint32_t)idx >= c.zfar) continue;
+        if ((uint32_t)idx >= c.zfar) idx = (int)c.zfar - 1;   /* far: the last slot */
         /* Menus (the level select's photo stacks): the sprites are a flat
          * layer (one centre depth, one OT entry) that the game draws over its
          * dresser, stacked by list order (the entry added first is drawn
@@ -2865,6 +2904,7 @@ static void sprite_list_impl(struct CPUState *cpu, uint32_t address) {
                        c.ot + rd16(c.ztab + (uint32_t)idx * 2u));
     }
     billboard_end(&c, buf);
+    s_far_drawn = 1;
     cpu->gpr[5] = 0;   /* the game's renderer finds nothing to draw */
 }
 
@@ -3190,15 +3230,12 @@ static int crates_impl(struct CPUState *cpu) {
         uint32_t obj = 0x800DF6C8u + rd8(e + 37u) * 92u;
         int sec = (int8_t)rd8(obj + 81u);
         if (sec != -1 && !rd8(0x800B4D70u + (uint32_t)sec * 52u) && !rd8(0x800B4D71u + (uint32_t)sec * 52u)) continue;
+        /* No distance limit (the game's: 0x58000 on each axis, depth under
+         * 11264): drawn here in floating point, the crates stay in sight as
+         * far as the widened view reaches. */
         int32_t d[3];
-        int far = 0;
-        for (int k = 0; k < 3; k++) {
-            d[k] = (int32_t)rd32(obj + (uint32_t)k * 4u) - cam[k];
-            if ((uint32_t)(d[k] + 0x58000) > 0xB0000u) far = 1;
-        }
-        if (far) continue;
-        int64_t tz = view_row(d, row + 6);
-        if (tz >= 11264 || tz <= 0) continue;
+        for (int k = 0; k < 3; k++) d[k] = (int32_t)rd32(obj + (uint32_t)k * 4u) - cam[k];
+        if (view_row(d, row + 6) <= 0) continue;
         float tr[3];
         camera_offset(d, row, tr);
         float corner[8][3];
@@ -3239,7 +3276,8 @@ static int crates_impl(struct CPUState *cpu) {
                 float nclip = sx[0] * sy[1] + sx[1] * sy[2] + sx[2] * sy[0] - sx[0] * sy[2] - sx[1] * sy[0] - sx[2] * sy[1];
                 if (nclip <= 0.0f) continue;
                 int otz = (int)(zsum * zsf4);
-                if (otz < 1 || otz > 11999) continue;
+                if (otz < 1) continue;
+                if (otz > 11999) otz = 11999;   /* far: the last depth slot */
                 int out = 1;
                 for (int k = 0; k < 4 && out; k++) if (sx[k] >= clip[0]) out = 0;
                 if (out) continue;

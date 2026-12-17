@@ -42,7 +42,7 @@ known_crc32 = [
 # pre-race flight without its 1/64-segment steps (tsr_native_scene.c).
 # The sections' view-cache allocator 0x800409E0: players 3-4's passes take
 # their blocks from a scratch area (plugins/tsr_online.c).
-mod_function_entry_funcs = ["0x8006F810", "0x8006F900", "0x80073FD4", "0x8006F634", "0x8006B18C", "0x80063C64", "0x8007EF28", "0x8005250C", "0x80034DB8", "0x80073AEC", "0x8006672C", "0x8006E580", "0x800382B8", "0x80039D84", "0x8004DDB8", "0x8004348C", "0x80011568", "0x80010000", "0x8002207C", "0x8002274C", "0x80023F58", "0x80024568", "0x80012040", "0x80033A38", "0x800722CC", "0x8004E1E0", "0x8004DAA8", "0x80011C18",
+mod_function_entry_funcs = ["0x8004E954", "0x8006F810", "0x8006F900", "0x80073FD4", "0x8006F634", "0x8006B18C", "0x80063C64", "0x8007EF28", "0x8005250C", "0x80034DB8", "0x80073AEC", "0x8006672C", "0x8006E580", "0x800382B8", "0x80039D84", "0x8004DDB8", "0x8004348C", "0x80011568", "0x80010000", "0x8002207C", "0x8002274C", "0x80023F58", "0x80024568", "0x80012040", "0x80033A38", "0x800722CC", "0x8004E1E0", "0x8004DAA8", "0x80011C18",
   "0x80096094", "0x80099354", "0x80099D14", "0x80099EB0", "0x80061E98",
   "0x80011058", "0x800544AC", "0x80054F24", "0x80055978", "0x80040060", "0x800860F8", "0x8005E58C",
   "0x8007BBF0",
@@ -1584,6 +1584,125 @@ address = "0x80047850"
 expected = "0x24020100"
 replacement = "0x24020300"
 note = "portal walk bottom bound 256 -> 768 (li v0,768)"
+
+# The same walk, with the camera right at a doorway (its plane nearer than
+# the projection can handle), takes the doorway as covering the whole
+# screen: its corners became the 4:3 screen, 0..512 x 0..256, and every
+# room seen through it was clipped to that (a pipe entrance seen from close
+# by, in the widescreen side, stayed black). Use the walk's own bounds instead
+# (s4 x0, s5 x1, s6 y0, fp y1: the widened ones above, or the parent room's).
+[[recompiler.patch]]
+id = "portal-cover-0"
+address = "0x80046738"
+expected = "0x24030100"
+replacement = "0x00000000"
+note = "li v1 -> nop"
+
+[[recompiler.patch]]
+id = "portal-cover-1"
+address = "0x8004673C"
+expected = "0x24020200"
+replacement = "0x00000000"
+note = "li v0 -> nop"
+
+[[recompiler.patch]]
+id = "portal-cover-2"
+address = "0x80046740"
+expected = "0xA6000000"
+replacement = "0xA6140000"
+note = "sh s4,0(s0)"
+
+[[recompiler.patch]]
+id = "portal-cover-3"
+address = "0x80046744"
+expected = "0xA6030002"
+replacement = "0xA61E0002"
+note = "sh fp,2(s0)"
+
+[[recompiler.patch]]
+id = "portal-cover-4"
+address = "0x80046748"
+expected = "0xA6000004"
+replacement = "0xA6140004"
+note = "sh s4,4(s0)"
+
+[[recompiler.patch]]
+id = "portal-cover-5"
+address = "0x8004674C"
+expected = "0xA6000006"
+replacement = "0xA6160006"
+note = "sh s6,6(s0)"
+
+[[recompiler.patch]]
+id = "portal-cover-6"
+address = "0x80046750"
+expected = "0xA6020008"
+replacement = "0xA6150008"
+note = "sh s5,8(s0)"
+
+[[recompiler.patch]]
+id = "portal-cover-7"
+address = "0x80046754"
+expected = "0xA600000A"
+replacement = "0xA616000A"
+note = "sh s6,10(s0)"
+
+[[recompiler.patch]]
+id = "portal-cover-8"
+address = "0x80046758"
+expected = "0xA602000C"
+replacement = "0xA615000C"
+note = "sh s5,12(s0)"
+
+[[recompiler.patch]]
+id = "portal-cover-9"
+address = "0x8004675C"
+expected = "0xA603000E"
+replacement = "0xA61E000E"
+note = "sh fp,14(s0)"
+
+# The karts' cull (per view) gives a kart a detail level from its distance
+# to the camera (squared / 4608); past some 390000 units it is 32 and the kart
+# is not drawn, though the widened view sees much farther. Give it the
+# farthest drawn level (31) instead: the other karts stay in sight.
+[[recompiler.patch]]
+id = "kart-far-lod"
+address = "0x80042578"
+expected = "0x24020020"
+replacement = "0x2402001F"
+note = "addiu v0,zero,31 (was 32: not drawn)"
+
+# The batteries (turbo pick-ups) are queued as sprites only within 640000
+# units of the camera on X and Z: the widened view saw the track past them
+# without them. Queue them all: the native renderer takes the exact offset of
+# those past the list's int16 reach (tsr_native_scene.c, sprite queue hook).
+[[recompiler.patch]]
+id = "battery-far-0"
+address = "0x80079DC4"
+expected = "0x3C190009"
+replacement = "0x3C194000"
+note = "lui t9,0x4000"
+
+[[recompiler.patch]]
+id = "battery-far-1"
+address = "0x80079DC8"
+expected = "0x3739C400"
+replacement = "0x37390000"
+note = "ori t9,t9,0 (window 0x40000000: all)"
+
+[[recompiler.patch]]
+id = "battery-far-2"
+address = "0x80079DD0"
+expected = "0x3C1E0013"
+replacement = "0x3C1E7FFF"
+note = "lui fp,0x7fff"
+
+[[recompiler.patch]]
+id = "battery-far-3"
+address = "0x80079DD4"
+expected = "0x37DE8800"
+replacement = "0x37DEFFFF"
+note = "ori fp,fp,0xffff (2 x window - 1)"
 
 [[recompiler.patch]]
 id = "iconcull-8004E6F8"
@@ -5108,13 +5227,6 @@ address = "0x80046630"
 expected = "0x24440080"
 replacement = "0x24440078"
 note = "addiu a0,v0,120 | addiu a0,v0,120  (was addiu a0,v0,128)"
-
-[[recompiler.patch]]
-id = "pal60-80046738"
-address = "0x80046738"
-expected = "0x24030100"
-replacement = "0x240300F0"
-note = "addiu v1,zero,240 | addiu v1,zero,240  (was addiu v1,zero,256)"
 
 [[recompiler.patch]]
 id = "pal60-800476FC"

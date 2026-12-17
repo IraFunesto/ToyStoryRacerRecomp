@@ -58,6 +58,7 @@ void tsr_native_scene_debug_vblank(void);
 unsigned tsr_native_scene_debug_byte(unsigned off);
 void tsr_native_model_draw(struct CPUState *cpu, uint32_t address);
 void tsr_native_sprite_list_draw(struct CPUState *cpu, uint32_t address);
+void tsr_native_sprite_queue(struct CPUState *cpu, uint32_t address);
 void tsr_native_particles_draw(struct CPUState *cpu, uint32_t address);
 void tsr_native_shadows_draw(struct CPUState *cpu, uint32_t address);
 void tsr_native_camera_update(struct CPUState *cpu, uint32_t address);
@@ -2084,6 +2085,8 @@ PSX_MOD_CONSTRUCTOR(psx_register_toy_story_racer_widescreen_plugin) {
         "toystoryracer.widescreen", 0x80024568u, tsr_native_model_draw);
     (void)psx_mod_register_function_entry_plugin(
         "toystoryracer.widescreen", 0x80012040u, tsr_native_sprite_list_draw);
+    (void)psx_mod_register_function_entry_plugin(
+        "toystoryracer.widescreen", 0x8004EA00u, tsr_native_sprite_queue);
     (void)psx_mod_register_function_entry_plugin(
         "toystoryracer.widescreen", 0x80011058u, tsr_native_particles_draw);
     (void)psx_mod_register_function_entry_plugin(
