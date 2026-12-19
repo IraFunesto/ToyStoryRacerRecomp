@@ -36,10 +36,6 @@ If you enjoy my work, consider supporting me on Ko-fi!
 
 ---
 
-## Features
-
-...
-
 ## What this adds
 
 All enhancements live in the bundled **Toy Story Racer Widescreen** mod
