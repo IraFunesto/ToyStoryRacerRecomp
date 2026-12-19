@@ -27,6 +27,19 @@ a native 3D renderer for the tracks and a set of fixes on top.
 | Publisher | Disney Interactive |
 | Year | 2001 |
 
+
+## ☕ Support my work
+
+If you enjoy my work, consider supporting me on Ko-fi!
+
+[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/irafunesto)
+
+---
+
+## Features
+
+...
+
 ## What this adds
 
 All enhancements live in the bundled **Toy Story Racer Widescreen** mod
