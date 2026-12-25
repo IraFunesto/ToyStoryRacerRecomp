@@ -78,6 +78,7 @@ static const Version kVersions[] = {
 static int s_found;
 static int s_self;                    /* this project's version */
 static int s_prev = -1;               /* the version played before this setup */
+static char s_project[PATH_CAP];      /* this project's folder */
 static char s_root[PATH_CAP];         /* the install root, "" outside an install */
 static RecompLauncherCGameInfo* s_gi;
 static int (*s_prepare)(const char*, char*, size_t, char*, size_t,
@@ -170,6 +171,7 @@ static void find_install(void) {
         if (!vm && !found) { s_self = v; found = 1; }
     }
     free(toml);
+    snprintf(s_project, sizeof s_project, "%s", dir);
     size_t n = strlen(dir), m = strlen(kVersions[s_self].dir);
     if (m == 0) snprintf(s_root, sizeof s_root, "%s", dir);
     else if (n > m && dir[n - m - 1] == '/' && _stricmp(dir + n - m, kVersions[s_self].dir) == 0)
@@ -357,6 +359,13 @@ void psx_game_codegen_setup_apply(RecompLauncherCGameInfo* gi) {
     /* a built game: a setup opened to add another disc is not its own */
     _putenv_s(kVersions[0].cfg.force_setup_env, "");
 #endif
+    /* This executable's own project, whatever folder it was started from: the
+     * host looks above the current folder first, and started from another
+     * recompiled game's project it took that one (its disc, its setup). Also
+     * replaces a value inherited from the version that started this one. */
+#if defined(_WIN32)
+    if (s_project[0]) _putenv_s(kVersions[s_self].cfg.project_root_env, s_project);
+#endif
     s_gi = gi;
     apply_version(gi, s_self);
 }
@@ -403,10 +412,34 @@ void psx_game_codegen_relaunch_or_exit(const char* disc_path) {
     psxrecomp_codegen_host_relaunch_or_exit(disc_path);
 }
 
-/* The setup executable: the version chosen last, else any built one. */
+/* Run from the executable's own folder, as a double click does: the runtime
+ * takes a game.toml in the current folder before the one beside it, so from
+ * a console in another recompiled game's project that game was loaded. */
+static void enter_own_folder(void) {
+#if defined(_WIN32)
+    wchar_t dir[PATH_CAP];
+    const DWORD n = GetModuleFileNameW(NULL, dir, PATH_CAP);
+    if (!n || n >= PATH_CAP) return;
+    wchar_t* slash = wcsrchr(dir, L'\\');
+    if (!slash) return;
+    slash[1] = L'\0';   /* (kept: a drive's root needs it) */
+    SetCurrentDirectoryW(dir);
+#endif
+}
+
+#if !defined(PSX_HAS_GAME_DISPATCH)
+#include "plugins/tsr_launcher_host.h"
+#endif
+
+/* The first thing main() calls.
+ * The setup executable: the version chosen last, else any built one. */
 void psx_game_codegen_forward_if_built(int argc, char** argv) {
+    enter_own_folder();
     find_install();
 #if !defined(PSX_HAS_GAME_DISPATCH)
+#if defined(_WIN32)
+    lh_main(argc, argv);   /* --prepare, or started by another launcher */
+#endif
     if (s_root[0]) {
         int order[NVERSIONS], n = 0;
         char path[PATH_CAP + 32];

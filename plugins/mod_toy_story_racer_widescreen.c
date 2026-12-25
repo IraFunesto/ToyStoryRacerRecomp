@@ -104,6 +104,7 @@ static int s_fps50, s_fps50_2p;   /* 50 fps; also in two-player races */
 #define HUD_ROPE_FN     0x80039E30u
 #define HUD_ROPE_END    0x8003A048u
 #define HUD_ROPE_BASE   0x80039E40u   /* addiu s3,zero,base */
+#define HUD_FACES_BASE  0x80037F68u   /* addiu t1,zero,base: the faces' */
 #define HUD_ROPE_BASE2  0x80039E68u   /* addiu s3,zero,base of two-player races
                                        * (the bar between the views) */
 #define DRAW_SPRITE_FN  0x8004DE64u
@@ -114,6 +115,14 @@ static int s_fps50, s_fps50_2p;   /* 50 fps; also in two-player races */
 #define HUD_CENTRE_X    256
 
 static int s_hud_percent = 100;
+/* The bar's place (option minimap_position). The program is built with the
+ * lower one, BAR_LOWER lines under the disc's; the disc's is a shift of the
+ * drawn bar. (It was two words written into the program: their page then ran
+ * interpreted, a few thousand cycles a frame other than on a PC without them,
+ * and online a file that took several frames to unpack was ready a frame
+ * earlier on one PC: the games parted.) */
+#define BAR_LOWER 8
+static int s_bar_lower = 1;
 static uint32_t s_faces_start;        /* prim cursor at HUD_FACES_FN entry */
 
 static int ram_address(uint32_t a) {
@@ -125,7 +134,8 @@ int tsr_online_local_view(void);
 /* three players on one PC: the bar into the free quarter (tsr_online.c) */
 int tsr_quad_bar_offset(int* dx, int* dy, int* from_left);
 static int hud_active(void) {
-    return s_hud_percent < 100 || tsr_online_local_view() >= 0 || tsr_quad_bar_offset(NULL, NULL, NULL);
+    return s_hud_percent < 100 || tsr_online_local_view() >= 0 || tsr_quad_bar_offset(NULL, NULL, NULL) ||
+           (!s_bar_lower && psx_mod_read_byte(SPLIT_SCREEN) == 0u);
 }
 
 /* the bar's base line: the bottom of the screen, or between the two views
@@ -138,16 +148,19 @@ static int32_t scale_round(int32_t v);
 /* the two-player base as the program runs it, when a recompiler patch
  * changed it (PAL 60 Hz: 128 -> 120; the RAM still holds the disc's word) */
 int32_t g_tsr_rope_base2;
+int32_t g_tsr_rope_base1;   /* the same for one player's (the lower one) */
 static int32_t hud_base_y(void) {
     const int split = psx_mod_read_byte(SPLIT_SCREEN) != 0u;
-    const int32_t one = (int16_t)psx_mod_read_half(HUD_ROPE_BASE), two = g_tsr_rope_base2 ? g_tsr_rope_base2 : (int16_t)psx_mod_read_half(HUD_ROPE_BASE2);
-    s_hud_shift = split && tsr_online_local_view() >= 0 ? one - two : 0;
+    const int32_t low = g_tsr_rope_base1 ? g_tsr_rope_base1 : (int16_t)psx_mod_read_half(HUD_ROPE_BASE) + BAR_LOWER, disc = low - BAR_LOWER;
+    const int32_t two = g_tsr_rope_base2 ? g_tsr_rope_base2 : (int16_t)psx_mod_read_half(HUD_ROPE_BASE2);
+    s_hud_shift = split ? (tsr_online_local_view() >= 0 ? disc + (s_bar_lower ? scale_round(BAR_LOWER) : 0) - two : 0)
+                        : s_bar_lower ? 0 : -BAR_LOWER;
     int dx = 0, dy = 0, from_left = 0;
     if (tsr_quad_bar_offset(&dx, &dy, &from_left)) s_hud_shift += dy;
     /* in a quarter on the left the bar slides in from the left edge */
     if (from_left) dx -= scale_round(2 * (int16_t)psx_mod_read_half(HUD_SLIDE_X));
     s_hud_dx = dx;
-    return split ? two : one;
+    return split ? two : s_bar_lower ? disc : low;
 }
 
 static int32_t scale_round(int32_t v) {
@@ -288,6 +301,7 @@ static int menu_screen(void) {
 static uint32_t s_levels_vb = 0x80000000u;   /* VBlank of the last levels-available line */
 #define UI_NUMBER_RA 0x80036188u
 static int s_ui_scale_mid;   /* an unanchored element that still shrinks */
+static uint32_t s_ui_res_ra; /* ... its caller (text or icon) */
 static int s_ui_results;     /* ... about the screen's centre (results screens) */
 #define RESULTS_CENTRE_Y 128   /* icon elements: bytes to take at most */
 /* Button clusters of this frame's prompts (the pad glyphs 'x' 't' 'o' 's'
@@ -472,6 +486,7 @@ typedef struct {
     uint32_t start, end, ot, ra;
     int8_t edge;
     uint8_t num, pause, mid, right, has_c, res;
+    int16_t res_dy;   /* results screens: moved this much more (results_travel) */
     int16_t pcx, pcy;
     int8_t rdx, rdy;   /* the part's offset direction from its prompt's centre */
 } UiEl;
@@ -494,6 +509,26 @@ static void particle_touch(void);
 #define LVSEL_FN_HI 0x8003FE80u
 static int32_t s_ui_yshift;
 static void move_packet(uint32_t p, int32_t dx, int32_t dy);
+/* The results screens' heads (0x80038364, with their labels) come in from
+ * (256, 300), below the screen, and leave to it, in a straight line: standings
+ * mode 0x800A9CF2 = 1 and 5, timer 0x800A97A0, 60 ticks (50 at 50 Hz). The
+ * game stops drawing a head once it is past the screen's bottom; the screen
+ * shrunk about its centre showed that well inside it: the heads appeared and
+ * vanished in full view. The whole way is made longer by what the shrink took
+ * off its far end (nothing at rest), so they pass the bottom where the game
+ * thinks they do. */
+#define RESULTS_AWAY_Y 300
+static int32_t results_travel(uint32_t ra) {
+    if (ra < 0x80038364u || ra >= 0x80039D04u) return 0;
+    const int mode = (int16_t)psx_mod_read_half(0x800A9CF2u);
+    if (mode != 1 && mode != 5) return 0;
+    const uint32_t h = psx_mod_display_height();
+    const int32_t ticks = h && h <= 240u ? 60 : 50;
+    int32_t t = (int32_t)psx_mod_read_word(0x800A97A0u);
+    t = t < 0 ? 0 : t > ticks ? ticks : t;
+    if (mode == 1) t = ticks - t;
+    return (RESULTS_AWAY_Y - RESULTS_CENTRE_Y) * (100 - MENU_HUD_PERCENT) / 100 * t / ticks;
+}
 static void ui_flush(void) {
     /* a new frame without particles must not keep its buffer's old ones */
     particle_touch();
@@ -515,6 +550,7 @@ static void ui_flush(void) {
     if (s_ui_maxlen && end > start + s_ui_maxlen) end = start + s_ui_maxlen;
     s_ui_maxlen = 0;
     UiEl e;
+    e.res_dy = (int16_t)(s_ui_results ? results_travel(s_ui_res_ra) : 0);
     e.ra = s_ui_ra; e.start = start; e.end = end; e.ot = psx_mod_read_word(0x800A9B10u);
     e.edge = (int8_t)s_ui_edge; e.num = (uint8_t)s_ui_num; e.pause = (uint8_t)s_ui_pause;
     e.mid = (uint8_t)s_ui_scale_mid; e.right = (uint8_t)s_ui_right;
@@ -647,7 +683,10 @@ static void ui_process(const UiEl *el, int charsel) {
         /* (the level select's scenery and titles: shrunk by the scene pass,
          * all about one point) */
         if ((el->edge != 2 || el->mid) && !(s_scene && el->edge == 2))
-            for (int k = 0; k < n; k++) scale_packet_at(pk[k], sx, sy);
+            for (int k = 0; k < n; k++) {
+                scale_packet_at(pk[k], sx, sy);
+                if (el->res_dy) move_packet(pk[k], 0, el->res_dy);
+            }
         /* prompts left in the middle (language, new game, character
          * select): spread a little, to the spacing of the menu's corner
          * prompts */
@@ -1341,8 +1380,15 @@ static int results_icon(uint32_t ra) {
  * site it stands for, taken by the next text element. */
 uint32_t g_tsr_ui_ra_override;
 
+#define UI_LBL_RIGHT_RA 0x800364A4u   /* the prompt's right label */
 static void tsr_ui_text_entry(struct CPUState* cpu, uint32_t address) {
     (void)address;
+    if (cpu->gpr[31] == UI_LBL_RIGHT_RA) {   /* OPTIONS: SCREEN is SETTINGS (tsr_settings.c) */
+        extern const char* tsr_settings_label(uint32_t text);
+        extern uint32_t tsr_guest_text(const char* s);
+        const char* t = tsr_settings_label(cpu->gpr[4]);
+        if (t) cpu->gpr[4] = tsr_guest_text(t);
+    }
     sky_split_flush();
     ui_flush();
     const int overridden = g_tsr_ui_ra_override != 0;
@@ -1408,7 +1454,7 @@ static void tsr_ui_text_entry(struct CPUState* cpu, uint32_t address) {
         if (ra == 0x8003F4B8u || ra == 0x8003F640u || ra == 0x8003F9B4u) level_select_seen();
         s_ui_scale_mid = ra != 0x8007A934u && ra != 0x80038CB8u && ra != 0x80038D1Cu &&
                          ra != 0x8003CB98u && ra != 0x80037100u;
-        s_ui_results = results_text(ra);
+        s_ui_results = results_text(ra); s_ui_res_ra = ra;
         /* the cup winner screen (standings mode 3): its two trophies, top
          * right (383, 64) and bottom left (128, 191), sit in the corners
          * the prompts leave free: by side, like the prompts (shrunk about
@@ -1820,7 +1866,7 @@ static void tsr_ui_icon_entry(struct CPUState* cpu, uint32_t address) {
         s_ui_scale_mid = ra == 0x8003B6C0u || ra == 0x8003B73Cu ||
                          ra == 0x8003F1A0u ||   /* locked level: Mr. Potato Head */
                          results_icon(ra);
-        s_ui_results = results_icon(ra);
+        s_ui_results = results_icon(ra); s_ui_res_ra = ra;
     }
 }
 
@@ -1881,8 +1927,16 @@ static void tsr_draw_sprite_entry(struct CPUState* cpu, uint32_t address) {
     psx_mod_write_half(sp + 20u, 0);
 }
 
+extern int g_tsr_rules_on, g_tsr_rule_overclock, g_tsr_rule_music;
+static int s_smooth_music;
+void tsr_settings_vblank(void);
 static void tsr_vblank(void) {
     ++s_vblank;
+    tsr_settings_vblank();
+    for (int i = 0; i < 2; ++i) {   /* a state saved when the option was written into the program (ori) */
+        const uint32_t at = i ? HUD_FACES_BASE : HUD_ROPE_BASE, w = psx_mod_read_word(at);
+        if (w >> 24 == 0x34u) psx_mod_write_code_word(at, (w & 0x00FFFFFFu) | 0x24000000u);
+    }
     ui_tags_refresh();
     tsr_native_scene_debug_vblank();
     if (s_fps_word)
@@ -1896,7 +1950,8 @@ static void tsr_vblank(void) {
         int racing = s_race_seen && s_vblank - s_last_race_vblank <= OVERCLOCK_HOLD_VBLANKS;
         g_tsr_racing = racing;
         /* everywhere (the menus' 3D scenes need it at 50 fps too) */
-        uint32_t want = s_overclock_pct;
+        uint32_t want = g_tsr_rules_on ? (uint32_t)g_tsr_rule_overclock : s_overclock_pct;
+        g_psx_cd_pause_cycles_cap = (g_tsr_rules_on ? g_tsr_rule_music : s_smooth_music) ? CD_PAUSE_FAST_CYCLES : -1;
         if (g_psx_cpu_overclock_override) want = g_psx_cpu_overclock_override;
         if (g_psx_cpu_overclock_pct != want) g_psx_cpu_overclock_pct = want;
     }
@@ -1949,6 +2004,47 @@ static void desktop_aspect(unsigned* num, unsigned* den) {
 #endif
 }
 
+/* The options that count at once: read when the mod starts and again when the
+ * settings page changes one (tsr_settings.c). */
+static char s_aspect[16];
+static int s_smooth_music = 1;
+void tsr_settings_activate(void);
+void tsr_settings_vblank(void);
+/* An online game: these two change how the console runs, so all the PCs take
+ * the host's (tsr_online.c, MSG_RULES); each PC's own again after it. */
+int g_tsr_rules_on, g_tsr_rule_overclock = 100, g_tsr_rule_music = 1;
+void tsr_own_rules(int* overclock, int* music) { *overclock = (int)s_overclock_pct; *music = s_smooth_music; }
+void tsr_picture_options(void) {
+    static int s_running;
+    char v[16];
+    int pct;
+    if (!psx_mod_option_value(PKG, FEATURE, "aspect", v, sizeof v)) strcpy(v, "fit");
+    if (strcmp(v, s_aspect) != 0) {
+        unsigned num = 16u, den = 9u;
+        const int fit = strcmp(v, "16-9") != 0 && strcmp(v, "21-9") != 0 && strcmp(v, "32-9") != 0;
+        if (strcmp(v, "21-9") == 0) num = 21u;
+        else if (strcmp(v, "32-9") == 0) num = 32u;
+        else if (fit) desktop_aspect(&num, &den);
+        strcpy(s_aspect, v);
+        if (!s_running) (void)psx_mod_set_fixed_display_aspect(num, den);
+        else if (!fit) {   /* the picture shown changes shape too */
+            extern int psx_debug_display_aspect(int num, int den, int adaptive);
+            (void)psx_debug_display_aspect((int)num, (int)den, 0);
+        }
+        if (fit) (void)psx_mod_set_adaptive_display_aspect(0u, 0u);
+    }
+    s_running = 1;
+    s_force_vsync = !(psx_mod_option_value(PKG, FEATURE, "high_refresh_vsync", v, sizeof v) && strcmp(v, "off") == 0);
+    s_hud_percent = 100;
+    if (psx_mod_option_value(PKG, FEATURE, "hud_size", v, sizeof v) && sscanf(v, "%d", &pct) == 1 && pct >= 50 && pct <= 100)
+        s_hud_percent = pct;
+    s_bar_lower = !(psx_mod_option_value(PKG, FEATURE, "minimap_position", v, sizeof v) && strcmp(v, "original") == 0);
+    s_overclock_pct = 100u;
+    if (psx_mod_option_value(PKG, FEATURE, "cpu_overclock", v, sizeof v) && sscanf(v, "%d", &pct) == 1 && pct >= 100 && pct <= 800)
+        s_overclock_pct = (uint32_t)pct;
+    s_smooth_music = !(psx_mod_option_value(PKG, FEATURE, "music_change", v, sizeof v) && strcmp(v, "original") == 0);
+}
+
 int g_tsr_widescreen_on;   /* the widescreen feature is on (tsr_online.c compares it with the other PC) */
 static void tsr_widescreen_activate(void) {
     g_tsr_widescreen_on = 1;
@@ -1965,9 +2061,7 @@ static void tsr_widescreen_activate(void) {
         unsigned div = q && q[0] ? (unsigned)atoi(q) : 8u;   /* 0 or 1 = the console's timing */
         if (div > 1u) { g_sio_baud_cycles = 1088u / div; g_sio_ack_cycles = 170u / div; }
     }
-    char aspect[16], vsync[8], hud[16], oc[16], pool[16], smooth[16], music[16];
-    unsigned num = 16u, den = 9u;
-    int fit = 1;
+    char pool[16], smooth[16];
 
     /* First mod-memory allocation: the frame-rate word the recompiled main
      * loop reads at 0x9F000000 (see game.toml). */
@@ -1986,34 +2080,8 @@ static void tsr_widescreen_activate(void) {
     s_fps50 = s_fps_word != 0;
     s_fps50_2p = s_fps50;
 
-    if (!psx_mod_option_value(PKG, FEATURE, "aspect", aspect, sizeof aspect))
-        strcpy(aspect, "fit");
-
-    if (strcmp(aspect, "16-9") == 0) { fit = 0; }
-    else if (strcmp(aspect, "21-9") == 0) { num = 21u; fit = 0; }
-    else if (strcmp(aspect, "32-9") == 0) { num = 32u; fit = 0; }
-    else desktop_aspect(&num, &den);
-
-    s_force_vsync = 1;
-    if (psx_mod_option_value(PKG, FEATURE, "high_refresh_vsync", vsync, sizeof vsync) &&
-        strcmp(vsync, "off") == 0)
-        s_force_vsync = 0;
-
-    s_hud_percent = 100;
-    if (psx_mod_option_value(PKG, FEATURE, "hud_size", hud, sizeof hud)) {
-        int pct = 0;
-        if (sscanf(hud, "%d", &pct) == 1 && pct >= 50 && pct <= 100)
-            s_hud_percent = pct;
-    }
-
-    g_psx_cpu_overclock_pct = 100u;
-    s_overclock_pct = 100u;
+    tsr_picture_options();
     s_race_seen = 0;
-    if (psx_mod_option_value(PKG, FEATURE, "cpu_overclock", oc, sizeof oc)) {
-        int pct = 0;
-        if (sscanf(oc, "%d", &pct) == 1 && pct >= 100 && pct <= 800)
-            s_overclock_pct = (uint32_t)pct;
-    }
 
     /* Near-polygon pool (experimental): the manifest's "expanded" patches move
      * the pool into the upper 6 MB, which exists only with the 8 MB main RAM
@@ -2036,10 +2104,6 @@ static void tsr_widescreen_activate(void) {
         (void)psx_mod_set_frame_interpolation_source(PSX_MOD_FRAME_SOURCE_FLIP);
     }
 
-    int smooth_music = !(psx_mod_option_value(PKG, FEATURE, "music_change", music, sizeof music) &&
-                         strcmp(music, "original") == 0);
-    g_psx_cd_pause_cycles_cap = smooth_music ? CD_PAUSE_FAST_CYCLES : -1;
-
     /* the native renderer is always on: everything 3D relies on it */
     tsr_native_scene_activate(1, 0);
 
@@ -2048,14 +2112,13 @@ static void tsr_widescreen_activate(void) {
     (void)psx_mod_set_auto_skip_fmv(0);
 
     fprintf(stdout, "TOY STORY RACER WIDESCREEN PLUGIN ACTIVATED (%s, HUD %d%%, vsync %s, CPU %u%%, pool %s, smoothing %s, music change %s, %s fps)\n",
-            aspect, s_hud_percent, s_force_vsync ? "forced" : "runtime",
+            s_aspect, s_hud_percent, s_force_vsync ? "forced" : "runtime",
             (unsigned)s_overclock_pct, pool_expanded ? "4600/8MB" : "2300", smoothing ? "blend" : "off",
-            smooth_music ? "smooth" : "original", s_fps50_2p ? "50 (also 2P)" : s_fps50 ? "50" : "25");
+            s_smooth_music ? "smooth" : "original", s_fps50_2p ? "50 (also 2P)" : s_fps50 ? "50" : "25");
     s_vblank = 0;
     s_faces_start = 0;
-    (void)psx_mod_set_fixed_display_aspect(num, den);
-    if (fit)
-        (void)psx_mod_set_adaptive_display_aspect(0u, 0u);
+    g_psx_cpu_overclock_pct = 100u;
+    tsr_settings_activate();
 }
 
 PSX_MOD_CONSTRUCTOR(psx_register_toy_story_racer_widescreen_plugin) {

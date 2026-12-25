@@ -47,7 +47,54 @@ static const struct { uint32_t addr, pal, ntsc; } k_data[] = {
 
 static int s_done;
 
+/* The memory-card screens (FRONTEND/MEMORY.BIN, a separate module loaded at
+ * the menu; the recompiler's patches only reach the program): laid out for
+ * 256 lines (the soldier counter dropped 7 lines while a save loaded) and
+ * timed for 50 Hz. Each word { address, PAL, 60 Hz as in the US module }. */
+static const struct { uint32_t addr, pal, ntsc; } k_memcard[] = {
+    { 0x800E461Cu, 0x24020100u, 0x240200F0u }, { 0x800E4B24u, 0x240500BFu, 0x240500B3u },
+    { 0x800E4B7Cu, 0x24060036u, 0x24060032u }, { 0x800E4BC8u, 0x24060040u, 0x2406003Cu },
+    { 0x800E4C0Cu, 0x24060049u, 0x24060045u }, { 0x800E4C70u, 0x24060036u, 0x24060032u },
+    { 0x800E4CBCu, 0x24060040u, 0x2406003Cu }, { 0x800E4D00u, 0x24060049u, 0x24060045u },
+    { 0x800E4D64u, 0x24060036u, 0x24060032u }, { 0x800E4DB0u, 0x24060040u, 0x2406003Cu },
+    { 0x800E4DF4u, 0x24060049u, 0x24060045u }, { 0x800E4E6Cu, 0x24060080u, 0x24060078u },
+    { 0x800E4ECCu, 0x24060080u, 0x24060078u }, { 0x800E4F08u, 0x2406007Fu, 0x24060077u },
+    { 0x800E4F58u, 0x24060080u, 0x24060078u }, { 0x800E4FD8u, 0x24060080u, 0x24060078u },
+    { 0x800E5038u, 0x24060080u, 0x24060078u }, { 0x800E5074u, 0x24060080u, 0x24060078u },
+    { 0x800E50C0u, 0x240500BFu, 0x240500B3u }, { 0x800E5118u, 0x24060080u, 0x24060078u },
+    { 0x800E515Cu, 0x240500BFu, 0x240500B3u }, { 0x800E5184u, 0x24060080u, 0x24060078u },
+    { 0x800E522Cu, 0x240500BFu, 0x240500B3u }, { 0x800E5254u, 0x24060080u, 0x24060078u },
+    { 0x800E52FCu, 0x240500BFu, 0x240500B3u }, { 0x800E5324u, 0x24060080u, 0x24060078u },
+    { 0x800E5370u, 0x240500BFu, 0x240500B3u }, { 0x800E53ECu, 0x240500BFu, 0x240500B3u },
+    { 0x800E548Cu, 0x240500BFu, 0x240500B3u }, { 0x800E586Cu, 0x240500BFu, 0x240500B3u },
+    { 0x800E5958u, 0x240500BFu, 0x240500B3u }, { 0x800E599Cu, 0x240500BFu, 0x240500B3u },
+    { 0x800E5A50u, 0x240500BFu, 0x240500B3u }, { 0x800E5B68u, 0x240500BFu, 0x240500B3u },
+    { 0x800E5BF0u, 0x240500BFu, 0x240500B3u }, { 0x800E5C68u, 0x240500BFu, 0x240500B3u },
+    { 0x800E5CB8u, 0x240500BFu, 0x240500B3u }, { 0x800E5D70u, 0x240500BFu, 0x240500B3u },
+    { 0x800E5D98u, 0x28420064u, 0x28420078u }, { 0x800E5DB4u, 0x28820032u, 0x2882003Cu },
+    { 0x800E5DBCu, 0x3C0351EBu, 0x3C034444u }, { 0x800E5DC8u, 0x3C0451EBu, 0x3C044444u },
+    { 0x800E5DD0u, 0x3484851Fu, 0x34844445u }, { 0x800E5DE0u, 0x240500BFu, 0x240500B3u },
+    { 0x800E5E14u, 0x240500BFu, 0x240500B3u }, { 0x800E5E20u, 0x3463851Fu, 0x34634445u },
+    { 0x800E5E24u, 0x2482FFCEu, 0x2482FFC4u }, { 0x800E5E28u, 0x000211C0u, 0x00021040u },
+    { 0x800E5E3Cu, 0x000217C3u, 0x00000000u }, { 0x800E5E48u, 0x00A22823u, 0x00402821u },
+    { 0x800E5E50u, 0x24A500BFu, 0x24A500B3u }, { 0x800E5E6Cu, 0x240500BFu, 0x240500B3u },
+    { 0x800E5E98u, 0x28820032u, 0x2882003Cu }, { 0x800E5EA0u, 0x3C0351EBu, 0x3C034444u },
+    { 0x800E5EA4u, 0x3463851Fu, 0x34634445u }, { 0x800E5EB4u, 0x240500BFu, 0x240500B3u },
+    { 0x800E5F00u, 0x2842000Cu, 0x2842000Fu }, { 0x800E5FF8u, 0x28420032u, 0x2842003Cu },
+    { 0x800E6094u, 0x240500BFu, 0x240500B3u },
+};
+
+/* The module just read (or, without instant loading, read by the drive). */
+static void pal60_memcard(void) {
+    const unsigned n = sizeof k_memcard / sizeof k_memcard[0];
+    if (psx_mod_read_word(k_memcard[0].addr) != k_memcard[0].pal) return;
+    for (unsigned i = 0; i < n; i++)   /* the whole module, not another one there */
+        if (psx_mod_read_word(k_memcard[i].addr) != k_memcard[i].pal) return;
+    for (unsigned i = 0; i < n; i++) psx_mod_write_word(k_memcard[i].addr, k_memcard[i].ntsc);
+}
+
 static void pal60_vblank(void) {
+    pal60_memcard();
     if (s_done) return;
     /* the program is in RAM: the SetVideoMode call is there */
     if (psx_mod_read_word(0x8005D794u) != 0x0C02375Du) return;
@@ -64,9 +111,12 @@ static void pal60_vblank(void) {
 }
 
 /* the race bar's two-player base line (the pal60 patch of its addiu: 120) */
-extern int32_t g_tsr_rope_base2;
+extern int32_t g_tsr_rope_base2, g_tsr_rope_base1;
+extern void (*g_tsr_after_read)(void);   /* a file just read (tsr_disc_files.c) */
 
 PSX_MOD_CONSTRUCTOR(psx_register_tsr_pal60_plugin) {
     g_tsr_rope_base2 = 120;
+    g_tsr_rope_base1 = 202;   /* the lower bar, as the US version has it */
+    g_tsr_after_read = pal60_memcard;
     (void)psx_mod_register_vblank_plugin("toystoryracer.pal60", pal60_vblank);
 }

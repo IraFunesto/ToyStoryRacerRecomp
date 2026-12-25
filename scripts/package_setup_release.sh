@@ -38,6 +38,10 @@ fi
 if [[ -f "${ROOT}/framework_pins.txt" ]]; then
   EXTRA_PROJECT+=(--project-file framework_pins.txt)
 fi
+# RecompLauncher (and launchers that read its file): at the top of the zip.
+if [[ -f "${ROOT}/recomplauncher.json" ]]; then
+  EXTRA_PROJECT+=(--project-file recomplauncher.json)
+fi
 # Optional in-game options defaults (titles that POST_BUILD-copy this file).
 if [[ -f "${ROOT}/game_options.toml" ]]; then
   EXTRA_PROJECT+=(--project-file game_options.toml)

@@ -42,6 +42,7 @@ int tsr_online_status(void);   /* tsr_online.c: 0 not online */
 
 static int s_skip_logos;
 static int s_no_demo;
+extern int g_tsr_page_open;   /* tsr_settings.c: no demo over the settings page */
 static int s_text_lang;   /* 0 English, 1 French, 2 German, 3 Italian, 4 Spanish, 5 Dutch */
 
 static void texts_apply(void) {
@@ -61,17 +62,23 @@ static void play_fmv_entry(struct CPUState* cpu, uint32_t address) {
 
 static void frame_start_entry(struct CPUState* cpu, uint32_t address) {
     (void)address;
-    if (!s_no_demo || cpu->pc != 0 || tsr_online_status() != 0 || psx_mod_read_byte(LANGUAGE) == 0xFFu) return;
+    if ((!s_no_demo && !g_tsr_page_open) || cpu->pc != 0 || tsr_online_status() != 0 || psx_mod_read_byte(LANGUAGE) == 0xFFu) return;
     for (uint32_t i = 0; i < 2u; i++) {
         const uint32_t n = psx_mod_read_word(IDLE_FRAMES + 4u * i);
         if (n >= 1400u && n < 0x10000u) psx_mod_write_word(IDLE_FRAMES + 4u * i, n - 1000u);
     }
 }
 
-static void quick_start_activate(void) {
-    char logos[16], lang[16], demo[16];
+/* the options that count at once (tsr_settings.c) */
+void tsr_quick_start_options(void) {
+    char demo[16];
     s_no_demo = psx_mod_option_value("toystoryracer.widescreen", "quick-start", "demo", demo, sizeof demo) &&
                 strcmp(demo, "off") == 0;
+}
+
+static void quick_start_activate(void) {
+    char logos[16], lang[16];
+    tsr_quick_start_options();
     s_skip_logos = !psx_mod_option_value("toystoryracer.widescreen", "quick-start", "logos",
                                          logos, sizeof logos) ||
                    strcmp(logos, "show") != 0;

@@ -202,6 +202,9 @@ static void controlb_entry(struct CPUState* cpu, uint32_t address) {
     psx_mod_finish_function();
 }
 
+/* Called after every read answered here (PAL 60 Hz: tsr_pal60.c). */
+void (*g_tsr_after_read)(void);
+
 /* CdRead(sectors, buf, mode): 2048-byte sectors from the remembered
  * position, delivered as the CD DMA would deliver them. Returns 1. */
 static void read_entry(struct CPUState* cpu, uint32_t address) {
@@ -228,6 +231,7 @@ static void read_entry(struct CPUState* cpu, uint32_t address) {
         st_set(ST_READ_DONE, 0);
         return;
     }
+    if (g_tsr_after_read) g_tsr_after_read();
     st_set(ST_POS, pos + n);
     st_set(ST_READ_DONE, 1);
     cpu->gpr[2] = 1u;

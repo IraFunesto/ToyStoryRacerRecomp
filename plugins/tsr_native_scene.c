@@ -132,13 +132,20 @@ static int         s_nsprobjs;
 static uint16_t s_tex_tpage[32], s_tex_clut[32];
 
 static int      s_enabled;
+#define ARENA_TAIL       16u          /* its last bytes: the filled size, for save states */
+#define ARENA_TAIL_MAGIC 0x4C495645u
 static uint32_t s_arena[2];
 static uint8_t *s_arena_host[2];
 static uint32_t s_arena_used[2];
 /* rollback snapshots keep the arenas' used part (the restored ordering
  * tables point into it) */
 static void arena_live(int buf) {
-    if (s_arena[buf]) psx_mod_gpu_dma_set_live(s_arena[buf], ARENA_BYTES, s_arena_used[buf]);
+    if (!s_arena[buf]) return;
+    psx_mod_gpu_dma_set_live(s_arena[buf], ARENA_BYTES, s_arena_used[buf]);
+    /* and in the arena's own tail, which a full save state holds (its format
+     * has no place for the sizes): tsr_native_scene_on_state */
+    uint32_t tail[2] = { ARENA_TAIL_MAGIC, s_arena_used[buf] };
+    memcpy(s_arena_host[buf] + ARENA_BYTES - ARENA_TAIL, tail, sizeof tail);
 }
 static int      s_last_buf = -1;
 static uint32_t s_debug_mode_addr;
@@ -2161,8 +2168,28 @@ static uint32_t s_empty_model;      /* mod memory: zero words */
 static uint32_t s_model_calls, s_model_tris;
 
 static uint32_t s_last_prim_cursor;
+/* After a save state: a state has the 4:3 middle of the picture only (not the
+ * widescreen sides) and none of the faces drawn directly (s_dt, host memory),
+ * so the frames it was in the middle of came out cut at the sides, then black.
+ * The window keeps the last good picture until a frame built whole after the
+ * load is on the screen: the fourth begun (the first may be the rest of an
+ * unfinished one, and each is shown when the second after it begins). */
+#define HOLD_PRESENTS 20   /* at most: a third of a second */
+#define HOLD_NO_SCENE 8    /* where nothing is drawn natively (menus) */
+static int s_hold_frames, s_hold_buf;
+static void hold_after_state(void) {
+    s_hold_frames = 4;
+    s_hold_buf = rd32(BUFFER_VAR) == BUFFER0 ? 0 : 1;
+    psx_mod_hold_picture(HOLD_NO_SCENE);
+}
+
 static int frame_buffer_begin(void) {
     int buf = rd32(BUFFER_VAR) == BUFFER0 ? 0 : 1;
+    if (s_hold_frames && buf != s_hold_buf) {
+        s_hold_buf = buf;
+        if (--s_hold_frames == 3) psx_mod_hold_picture(HOLD_PRESENTS);
+        if (s_hold_frames == 0) psx_mod_hold_picture(0);
+    }
     uint32_t cur = rd32(0x800A9F4Cu);   /* the game's primitive cursor */
     if (buf != s_last_buf) {
         s_last_buf = buf;
@@ -2208,7 +2235,7 @@ static void model_draw_impl(struct CPUState *cpu, uint32_t address) {
     c.out = s_arena_host[buf] + s_arena_used[buf];
     c.out_addr = s_arena[buf] + s_arena_used[buf];
     c.out_used = 0;
-    c.out_cap = ARENA_BYTES - s_arena_used[buf];
+    c.out_cap = ARENA_BYTES - ARENA_TAIL - s_arena_used[buf];
     c.rect_on = 0;
     c.bank = 0;
     find_marker_slot(&c);
@@ -2498,7 +2525,7 @@ static void section_draw_impl(struct CPUState *cpu, uint32_t address) {
     c.out = s_arena_host[buf] + s_arena_used[buf];
     c.out_addr = s_arena[buf] + s_arena_used[buf];
     c.out_used = 0;
-    c.out_cap = ARENA_BYTES - s_arena_used[buf];
+    c.out_cap = ARENA_BYTES - ARENA_TAIL - s_arena_used[buf];
     c.rect_on = 0;
     find_marker_slot(&c);
     struct timespec t0, t1;
@@ -2576,7 +2603,9 @@ static void section_draw_impl(struct CPUState *cpu, uint32_t address) {
         c.rect_on = 0;
         for (uint32_t k = 0; k < s_sec_count && k < MAX_SECTIONS; k++) {
             uint32_t f = s_held_frame[view][k];
-            if (s_held_list[view][k] != list || f == 0u || f == frame || frame - f > VIS_HOLD) continue;
+            /* debug +61 = 1: every section of the level, listed or not */
+            const int all = s_debug_mode_addr && rd8(s_debug_mode_addr + 61u) == 1u && f != frame;
+            if (!all && (s_held_list[view][k] != list || f == 0u || f == frame || frame - f > VIS_HOLD)) continue;
             int item = s_sec_item[k];
             if (item < 0 || (s_no_sprites && s_items[item].kind)) continue;
             if (!hidden) emit_item(&c, &s_items[item]);
@@ -2680,7 +2709,7 @@ static int billboard_begin(Ctx *c, struct CPUState *cpu, float M[9], float *zsf4
     c->out = s_arena_host[buf] + s_arena_used[buf];
     c->out_addr = s_arena[buf] + s_arena_used[buf];
     c->out_used = 0;
-    c->out_cap = ARENA_BYTES - s_arena_used[buf];
+    c->out_cap = ARENA_BYTES - ARENA_TAIL - s_arena_used[buf];
     c->rect_on = 0;
     c->bank = 0;
     find_marker_slot(c);
@@ -3703,6 +3732,22 @@ void tsr_native_scene_on_rollback(void) {
     direct_reset(1);
 }
 
+/* A full save state was loaded (the player's, an online start or resync): the
+ * restored ordering tables point into the restored arenas. Without their
+ * filled sizes the next frame was built over packets still to be drawn: a
+ * garbled picture, or a command the GPU does not know. */
+static void tsr_native_scene_on_state(void) {
+    for (int i = 0; i < 2; ++i) {
+        uint32_t tail[2];
+        if (!s_arena[i]) continue;
+        memcpy(tail, s_arena_host[i] + ARENA_BYTES - ARENA_TAIL, sizeof tail);
+        psx_mod_gpu_dma_set_live(s_arena[i], ARENA_BYTES,
+                                 tail[0] == ARENA_TAIL_MAGIC && tail[1] <= ARENA_BYTES - ARENA_TAIL ? tail[1] : 0u);
+    }
+    tsr_native_scene_on_rollback();
+    hold_after_state();
+}
+
 /* debug block byte (0 when the block is not allocated) */
 unsigned tsr_native_scene_debug_byte(unsigned off) {
     return s_debug_mode_addr ? rd8(s_debug_mode_addr + off) : 0u;
@@ -3755,6 +3800,7 @@ void tsr_native_scene_activate(int enabled, int draw_distance) {
         fflush(stdout);
     }
     if (enabled && !s_arena[0]) {
+        psx_mod_set_state_hook(tsr_native_scene_on_state);
         for (int i = 0; i < 2; i++) {
             s_arena[i] = psx_mod_alloc_texture_packet_memory(ARENA_BYTES, 64u);
             s_arena_host[i] = s_arena[i] ? psx_mod_gpu_dma_host_ptr(s_arena[i], ARENA_BYTES) : NULL;

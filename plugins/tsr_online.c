@@ -33,7 +33,7 @@ extern void psx_dispatch_call(struct CPUState* cpu, uint32_t addr, uint32_t retu
  * measured from the ping). A host waiting for a player announces itself on
  * the local networks (UDP port + 1), so the join window can list it. */
 
-#define STATE_SLOT     11            /* the save state slot used for the start */
+#define STATE_SLOT     12            /* the runtime's own slot past the user's 12 (SAVESTATE_PROTOCOL_SLOT) */
 #define MIN_DELAY      2
 #define MAX_DELAY      16
 #define RING           64            /* frames of buttons kept */
@@ -43,13 +43,13 @@ extern void psx_dispatch_call(struct CPUState* cpu, uint32_t addr, uint32_t retu
 #define CONNECT_MS     15000         /* join: give up when the host does not answer */
 #define MAGIC          0x52535354u   /* "TSSR" */
 #define BEACON_MAGIC   0x42535354u   /* "TSSB" */
-#define VERSION        15u
+#define VERSION        17u
 
 enum { ROLE_NONE, ROLE_HOST, ROLE_JOIN };
-enum { ST_OFF, ST_WAIT, ST_PING, ST_SAVE, ST_SEND, ST_RELOAD, ST_LOAD, ST_PLAY, ST_DEAD };
+enum { ST_OFF, ST_WAIT, ST_PING, ST_SAVE, ST_SEND, ST_DRAIN, ST_RELOAD, ST_LOAD, ST_PLAY, ST_DEAD };
 enum { MSG_HELLO = 1, MSG_STATE = 2, MSG_PAD = 3, MSG_CHECK = 4,
        MSG_PING = 5, MSG_PONG = 6, MSG_DELAY = 7, MSG_SETTINGS = 8, MSG_MARGIN = 9,
-       MSG_SESSION = 10 };
+       MSG_SESSION = 10, MSG_RESYNC = 11, MSG_RULES = 12 };
 
 /* Up to four players: the host and up to three who join, each connected to
  * the host only (a star). Every PC sends its own player's buttons to the
@@ -80,12 +80,29 @@ static int s_slot;                  /* this PC's player: 0 the host, 1.. in the 
 static int s_slots = 2;             /* players in the session */
 static int s_start_req;             /* host: start with the players here (the menu's Start) */
 static int s_join_loading;          /* join: the host's state is loading */
+static uint8_t* s_send_data;        /* host: the state being sent, loaded once it has gone */
+static size_t s_send_size;
+static uint32_t s_send_start;
+/* Each start state begins an epoch, carried with every player's buttons
+ * (slot | epoch << 8) and with the checks: what is still on the way from
+ * before a resync is dropped, not taken for the new frames. */
+static uint32_t s_epoch;
+#define PAD_TAG(slot) ((uint32_t)(slot) | (s_epoch << 8))
+static int tag_ok(uint32_t tag) { return (tag >> 8) == (s_epoch & 0xFFFFFFu) && (tag & 0xFFu) < MAX_PLAYERS; }
+static int s_state_in;              /* join: a new start state from the host is here */
+static int s_resyncing;             /* the state now on its way is a resync's, not the start's */
+static int s_resync_wanted;         /* host: the games differ, send the state again (2: at once) */
+static uint32_t s_resync_at, s_resync_gap;
+static int s_rb_refused;            /* a rollback could not be made: waiting for the host's game */
 #if defined(_WIN32)
 typedef struct {                    /* another PC (the host's: those who joined; theirs: the host) */
     SOCKET sock;
     uint32_t ip;                    /* its address (network order) */
+    int32_t margin;                 /* its widescreen margin (the host's: the one all use) */
     uint8_t* rx;                    /* receive buffer */
     size_t rx_len, rx_cap;
+    uint8_t* tx;                    /* what the network has not taken yet */
+    size_t tx_len, tx_off, tx_cap;
     int slot;                       /* its player */
     int ready;                      /* hello and settings checked */
     struct sockaddr_in udp;         /* where its UDP comes from (host: learned) */
@@ -98,9 +115,11 @@ typedef struct {                    /* another PC (the host's: those who joined;
     uint32_t rbc[8], rbc_f[8];      /* rollback: its checksums */
     uint32_t check, check_frame;    /* lockstep: its checksum */
     int check_ok;
+    int differs;                    /* checks in a row that did not match */
 } Peer;
 static Peer s_peer[MAX_PEERS];
 static int s_npeers;
+static int32_t s_margin_used = -1, s_margin_told = -1;   /* margin_tick */
 static SOCKET s_listen = INVALID_SOCKET;
 static SOCKET s_pending = INVALID_SOCKET;   /* join: the connect in progress */
 static SOCKET s_beacon = INVALID_SOCKET;
@@ -124,7 +143,11 @@ static uint32_t s_newest[MAX_PLAYERS];        /* newest frame + 1 stored, per pl
  * last ones known) when they are not; when the real ones arrive and differ,
  * the machine goes back to that frame (psx_modrb) and replays up to now. */
 #define RB_WINDOW      10   /* frames this PC may run past the others' last confirmed buttons */
-#define RB_LOCAL_DELAY 1    /* frames this PC's own buttons are late (so most arrive in time) */
+/* Frames this PC's own buttons are late: as many as the network takes one way
+ * (1 to 4, from the ping), so most of the others' arrive in time and few
+ * frames are guessed wrong and played again. */
+static int s_rb_local = 1, s_ping_delay = MIN_DELAY + 1;
+#define RB_LOCAL_DELAY s_rb_local
 static int s_rb;                       /* rollback play is on */
 static uint32_t s_rb_confirmed;        /* the frames below were played with the real buttons */
 static PSXModPad s_used[MAX_PLAYERS][RING];   /* the buttons each frame was played with */
@@ -207,7 +230,8 @@ static void say(const char* fmt, ...) {
 int tsr_online_status(void) {
     switch (s_state) {
     case ST_WAIT: return s_role == ROLE_HOST ? TSR_ONLINE_WAITING : TSR_ONLINE_CONNECTING;
-    case ST_PING: case ST_SAVE: case ST_SEND: case ST_RELOAD: case ST_LOAD: return TSR_ONLINE_STARTING;
+    case ST_PING: case ST_SAVE: case ST_SEND: case ST_DRAIN: case ST_RELOAD: case ST_LOAD:
+        return s_resyncing ? TSR_ONLINE_PLAYING : TSR_ONLINE_STARTING;
     case ST_PLAY: return TSR_ONLINE_PLAYING;
     case ST_DEAD: return s_failed ? TSR_ONLINE_FAILED : TSR_ONLINE_OFF;
     default: return TSR_ONLINE_OFF;
@@ -276,11 +300,15 @@ static void close_sock(SOCKET* s) {
 static void peer_close(Peer* p) {
     close_sock(&p->sock);
     p->rx_len = 0;
+    p->tx_len = p->tx_off = 0;
     p->udp_ok = 0;
     p->ready = 0;
 }
 
 /* end the session; failed: tell the menu something went wrong */
+extern int g_tsr_rules_on, g_tsr_rule_overclock, g_tsr_rule_music;   /* the widescreen plugin's */
+void tsr_own_rules(int* overclock, int* music);
+static void far_words(int on);
 static void close_all(int failed, const char* why) {
     const int was_on = s_state != ST_OFF && s_state != ST_DEAD;
     for (int i = 0; i < MAX_PEERS; ++i) peer_close(&s_peer[i]);
@@ -291,11 +319,16 @@ static void close_all(int failed, const char* why) {
     close_sock(&s_udp);
     psx_modrb_disable();
     psx_mod_set_widescreen_x_margin(-1);   /* this PC's own again */
+    g_tsr_rules_on = 0;
+    far_words(0);
+    s_margin_used = s_margin_told = -1;
     s_failed = failed;
     s_state = ST_DEAD;
     s_view = -1;
     s_start_req = 0;
     s_join_loading = 0;
+    s_resyncing = 0;
+    free(s_send_data); s_send_data = NULL;
     s_slot = 0;
     s_slots = 2;
     xp_session(0, 0);
@@ -307,22 +340,53 @@ static void close_all(int failed, const char* why) {
     if (was_on || failed) say("%s (frame %u)", why, s_frame);
 }
 
-static int send_all(Peer* p, const void* data, size_t len) {
-    const char* c = (const char*)data;
-    while (len) {
-        int n = send(p->sock, c, (int)(len > 65536 ? 65536 : len), 0);
-        if (n == SOCKET_ERROR) {
-            if (WSAGetLastError() == WSAEWOULDBLOCK) { Sleep(0); continue; }
-            return 0;
-        }
-        c += n; len -= (size_t)n;
+#define TX_MAX (64u << 20)   /* a PC that takes nothing for this long is gone */
+
+/* Give the network what it takes now; the rest waits for the next call: a
+ * full send buffer (the start state on a slow upload) never holds the game.
+ * 0 when the connection is gone. */
+static int flush(Peer* p) {
+    if (p->sock == INVALID_SOCKET) return 0;
+    while (p->tx_off < p->tx_len) {
+        const size_t left = p->tx_len - p->tx_off;
+        const int n = send(p->sock, (const char*)p->tx + p->tx_off, (int)(left > 65536 ? 65536 : left), 0);
+        if (n == SOCKET_ERROR) return WSAGetLastError() == WSAEWOULDBLOCK;
+        p->tx_off += (size_t)n;
     }
+    p->tx_off = p->tx_len = 0;
     return 1;
 }
 
+static int tx_pending(void) {
+    for (int i = 0; i < s_npeers; ++i) if (s_peer[i].tx_len > s_peer[i].tx_off) return 1;
+    return 0;
+}
+
+static int enqueue(Peer* p, const void* data, size_t len) {
+    if (p->sock == INVALID_SOCKET) return 0;
+    if (p->tx_len + len > p->tx_cap) {
+        if (p->tx_off) {   /* drop what was sent */
+            memmove(p->tx, p->tx + p->tx_off, p->tx_len - p->tx_off);
+            p->tx_len -= p->tx_off; p->tx_off = 0;
+        }
+        if (p->tx_len + len > TX_MAX) return 0;
+        if (p->tx_len + len > p->tx_cap) {
+            size_t cap = p->tx_cap ? p->tx_cap : 65536;
+            while (cap < p->tx_len + len) cap *= 2;
+            uint8_t* n = (uint8_t*)realloc(p->tx, cap);
+            if (!n) return 0;
+            p->tx = n; p->tx_cap = cap;
+        }
+    }
+    memcpy(p->tx + p->tx_len, data, len);
+    p->tx_len += len;
+    return 1;
+}
+
+/* (head and body in one go: one packet, not two) */
 static int send_msg(Peer* p, uint32_t type, const void* body, uint32_t len) {
     uint32_t head[2] = { type, len };
-    return send_all(p, head, sizeof head) && (!len || send_all(p, body, len));
+    return enqueue(p, head, sizeof head) && (!len || enqueue(p, body, len)) && flush(p);
 }
 
 /* to every other PC; 0 when a connection broke */
@@ -330,6 +394,37 @@ static int send_msg_all(uint32_t type, const void* body, uint32_t len) {
     int ok = 1;
     for (int i = 0; i < s_npeers; ++i) ok &= send_msg(&s_peer[i], type, body, len);
     return ok;
+}
+
+/* The widescreen margin all the PCs use: the largest of their own (see
+ * MSG_MARGIN). A window's own is not known at once (a PC that connects while
+ * the game starts said 0, and the sides stayed empty for the whole match) and
+ * changes with the window, so it is looked at on every poll. The host tells
+ * the largest; a race under way goes on from the host's game sent again, as
+ * the margin counts in the game itself. It never shrinks within a session. */
+static void margin_tick(void) {
+    const int32_t own = psx_mod_own_widescreen_x_margin();
+    int32_t use = s_margin_used > 0 ? s_margin_used : 0;
+    if (!s_npeers || env_on("TSR_ONLINE_OWNMARGIN")) return;   /* test: each PC its own margin */
+    if (s_role == ROLE_HOST) {
+        if (own > use) use = own;
+        for (int i = 0; i < s_npeers; ++i) if (s_peer[i].margin > use) use = s_peer[i].margin;
+        if (use != s_margin_told) {
+            s_margin_told = use;
+            send_msg_all(MSG_MARGIN, &use, 4);
+            if (s_state == ST_PLAY && s_margin_used >= 0 && use != s_margin_used) s_resync_wanted = 2;
+        }
+    } else {
+        if (own != s_margin_told) {
+            s_margin_told = own;
+            send_msg_all(MSG_MARGIN, &own, 4);
+        }
+        use = s_peer[0].margin;
+    }
+    if (use == s_margin_used) return;
+    s_margin_used = use;
+    psx_mod_set_widescreen_x_margin(use);
+    say("widescreen margin %d here, %d used", (int)own, (int)use);
 }
 
 /* Read what has arrived; 0 when the connection is gone. */
@@ -489,20 +584,21 @@ static void take_request(void) {
     else close_all(0, "left the online game");
 }
 
-/* The mod options that change how the game runs: both PCs need the same,
- * or their games part (the others -- picture, HUD, sound -- may differ). */
+/* The mod's options in an online game. Each PC's own: all that is picture,
+ * HUD, sound, controllers. The host's for all (MSG_RULES, no question asked):
+ * CPU overclock, music change, the netcode; the track's draw distance
+ * with them (far_words). The same on all, or no game: what a
+ * running game cannot change (below). */
 extern int g_tsr_widescreen_on, g_tsr_files_on, g_tsr_memcard_on;
 static char s_mismatch[32];   /* the option the other PC has otherwise */
 static void game_settings(char* out, size_t cap) {
     static const struct { const char* label; const char* id; } opts[] = {
-        { "CPU OVERCLOCK", "cpu_overclock" },
-        { "TRACK DETAIL", "track_detail" }, { "POLYGON POOL", "polygon_pool" },
-        { "MUSIC CHANGE", "music_change" },
+        { "POLYGON POOL", "polygon_pool" },
     };
     extern char tsr_files_voice(void);
     const char voice = g_tsr_files_on ? tsr_files_voice() : 0;
-    size_t n = (size_t)snprintf(out, cap, "WIDESCREEN=%d;INSTANT LOADING=%d;INSTANT MEMORY CARD=%d;ROLLBACK=%d;VOICES=%c;",
-                                g_tsr_widescreen_on, g_tsr_files_on, g_tsr_memcard_on, rb_wanted(), voice ? voice : '-');
+    size_t n = (size_t)snprintf(out, cap, "WIDESCREEN=%d;INSTANT LOADING=%d;INSTANT MEMORY CARD=%d;VOICES=%c;",
+                                g_tsr_widescreen_on, g_tsr_files_on, g_tsr_memcard_on, voice ? voice : '-');
     for (size_t i = 0; i < sizeof opts / sizeof opts[0] && n < cap; ++i) {
         char v[32] = "-";
         if (!psx_mod_option_value("toystoryracer.widescreen", "widescreen", opts[i].id, v, sizeof v)) snprintf(v, sizeof v, "-");
@@ -516,6 +612,7 @@ static void peer_open(Peer* p, SOCKET sock) {
     p->sock = sock;
     nonblocking(sock);
     p->rx_len = 0;
+    p->tx_len = p->tx_off = 0;
     p->ready = 0;
     p->udp_ok = 0;
     p->ip = 0;
@@ -530,11 +627,33 @@ static void peer_open(Peer* p, SOCKET sock) {
     char settings[256];
     game_settings(settings, sizeof settings);
     send_msg(p, MSG_SETTINGS, settings, (uint32_t)strlen(settings) + 1u);
-    {   /* this PC's widescreen margin: all use the largest (see MSG_MARGIN) */
-        int32_t m = psx_mod_widescreen_x_margin();
-        send_msg(p, MSG_MARGIN, &m, 4);
-    }
+    p->margin = 0;
+    s_margin_told = -1;   /* this PC's widescreen margin goes out with the next poll (margin_tick) */
 }
+
+/* The option the manifest writes into the program itself (the runtime puts it
+ * back after every loaded state): the track's draw distance. It
+ * decides which pieces the game lists: the host's (MSG_RULES), kept while the
+ * session goes on, this PC's again after it. */
+#define FAR_WORDS 8
+static const uint32_t k_far_words[FAR_WORDS] = { 0x80010114u, 0x80010174u, 0x80010418u, 0x80010474u,
+                                                 0x8004C360u, 0x8004C364u, 0x8004C384u, 0x8004C3B0u };
+static uint32_t s_own_far[FAR_WORDS], s_all_far[FAR_WORDS];
+static int s_far_on, s_far_kept;
+static void far_words(int on) {
+    if (!on && !s_far_kept) { s_far_on = 0; return; }
+    if (on && !s_far_on) return;
+    const uint32_t* want = on ? s_all_far : s_own_far;
+    for (int i = 0; i < FAR_WORDS; ++i) {
+        const uint32_t w = psx_mod_read_word(k_far_words[i]);
+        if (on && !s_far_kept) s_own_far[i] = w;
+        if (w != want[i]) psx_mod_write_code_word(k_far_words[i], want[i]);
+    }
+    s_far_kept = on;
+    s_far_on = on;
+}
+
+static void far_words_loaded(void) { s_far_kept = 0; far_words(1); }   /* this PC's own are back in the program */
 
 /* the session's per-game values, before the first frame */
 static void session_reset(void) {
@@ -550,9 +669,13 @@ static void session_reset(void) {
         g_cdrom_savestate_boost_off = !env_on("TSR_ONLINE_CDBOOST");
     }
     s_mismatch[0] = 0;
+    s_epoch = 0;
+    s_state_in = s_resyncing = s_resync_wanted = s_rb_refused = 0;
+    s_resync_at = 0;
+    s_resync_gap = 3000;
     s_pings_sent = 0;
     s_crc_next = 0;   /* no check left over from an earlier session */
-    s_rb = rb_wanted();
+    if (s_role != ROLE_JOIN) s_rb = rb_wanted();   /* join: the host's (MSG_RULES) */
     s_rb_confirmed = 0;
     s_last_sent = 0;
     s_rtt_est = 0.0f;
@@ -570,6 +693,7 @@ static void session_reset(void) {
         p->pongs = 0; p->rtt_max = 0;
         p->check_ok = 0;
         memset(p->rbc_f, 0, sizeof p->rbc_f);
+        p->differs = 0;
     }
 }
 
@@ -581,15 +705,33 @@ static void session_players(int slots, int slot) {
     xp_session(slots, slot);
 }
 
+/* how the console runs in this session: the host's options (MSG_RULES) */
+static void rules_take(const int32_t r[11]) {
+    memcpy(s_all_far, r + 3, sizeof s_all_far);
+    s_far_on = 1;
+    g_tsr_rule_overclock = r[0] >= 100 && r[0] <= 800 ? r[0] : 100;
+    g_tsr_rule_music = r[1] != 0;
+    g_tsr_rules_on = 1;
+    s_rb = r[2] != 0;
+    say("the session's rules: CPU %d%%, music change %s, %s", g_tsr_rule_overclock, r[1] ? "smooth" : "original", s_rb ? "rollback" : "lockstep");
+}
+
 /* host: the players here are the session's; tell each its player */
 static void session_begin(void) {
     close_sock(&s_listen);
     close_sock(&s_beacon);
     session_reset();
-    int32_t margin = psx_mod_widescreen_x_margin();   /* the largest of all (MSG_MARGIN) */
+    margin_tick();
+    int32_t margin = s_margin_used;   /* the largest of all (MSG_MARGIN) */
+    int32_t rules[11];
+    tsr_own_rules(&rules[0], &rules[1]);
+    rules[2] = s_rb;
+    for (int i = 0; i < FAR_WORDS; ++i) rules[3 + i] = (int32_t)psx_mod_read_word(k_far_words[i]);
+    rules_take(rules);
     for (int i = 0; i < s_npeers; ++i) {
         uint32_t body[2] = { (uint32_t)(i + 1), (uint32_t)(s_npeers + 1) };
         s_peer[i].slot = i + 1;
+        send_msg(&s_peer[i], MSG_RULES, rules, sizeof rules);
         send_msg(&s_peer[i], MSG_SESSION, body, sizeof body);
         send_msg(&s_peer[i], MSG_MARGIN, &margin, 4);
     }
@@ -627,7 +769,7 @@ static void host_wait(void) {
     }
     for (int i = 0; i < s_npeers; ++i) {
         Peer* p = &s_peer[i];
-        const int alive = pump(p);
+        const int alive = flush(p) && pump(p);
         const char* bad = NULL;
         uint32_t type, len;
         uint8_t* body;
@@ -657,8 +799,16 @@ static void host_wait(void) {
 
 /* join: connect to the host (never blocking the game: the host may be far
  * away or not there at all) */
+/* join: the host's state, kept until this PC has loaded it */
+static void* s_join_data;
+static size_t s_join_size;
+static uint32_t s_join_since, s_join_try;
+static int s_join_tries;
+static void join_data_free(void) { free(s_join_data); s_join_data = NULL; s_join_size = 0; }
+
 static void try_connect(void) {
     if (s_role == ROLE_HOST) { host_wait(); return; }
+    if (!psx_mod_program_started()) return;   /* the start would run over the host's game */
     if (GetTickCount() - s_connect_start > CONNECT_MS) {
         close_all(1, "no host answered at that address");
         return;
@@ -714,6 +864,41 @@ static void try_connect(void) {
  * the check): each PC adds the same part on the same lockstep frame. */
 #define CHECK_PARTS 16u
 
+/* Memory the PCs may have otherwise with the same game: what differs here
+ * alone is no desync (and must not send the host's game again). */
+static int check_skips(uint32_t a) {
+    /* timer readings (the file loads' times, a count or two apart on the PCs),
+     * not used by the race */
+    if (a == 0x800AC89Cu || a == 0x800A9DB0u || (a >= 0x800DE140u && a < 0x800DE540u)) return 1;
+    /* the interrupts' own stack (ResetCallback, 0x8008D5D0: 4 KB under
+     * 0x800A7F54): what finished calls left there, timer readings among it */
+    if (a >= 0x800A7000u && a < 0x800A7F60u) return 1;
+    /* the CD library's time limit (0x80098070: now + 960, tries, a name): set
+     * by every command to the disc, one vblank apart on the PCs, and kept to
+     * the next command */
+    if (a >= 0x800AC610u && a < 0x800AC61Cu) return 1;
+    /* the music stream's buffers: after the state's load they alternate one
+     * step apart on the PCs (the disc keeps streaming) */
+    if ((a >= 0x800D9000u && a < 0x800DB000u) || a == 0x800A6ED8u || a == 0x800A6EDCu) return 1;
+    /* drawing only: how far this picture's packets go (each PC has its own
+     * view's icons), and a point of the view on the screen */
+    if (a == 0x800A9F4Cu || a == 0x800A9CE8u) return 1;
+    /* players 3-4's buttons (XP_PADS): written anew every frame, a guess at the
+     * moment of the check */
+    if (a == 0x800AA0C4u) return 1;
+    /* options the manifest writes into the program (far_words) */
+    for (int i = 0; a < 0x80050000u && i < 8; ++i) if (a == k_far_words[i]) return 1;
+    /* the karts' faces on the screen (0x14 bytes each, x and y first): they
+     * follow each PC's progress bar and view */
+    if (a >= 0x800DCA70u && a < 0x800DCA70u + 0x14u * 8u && (a - 0x800DCA70u) % 0x14u < 8u) return 1;
+    /* the text drawer's (0x80033A84) last text: each PC draws its own view's
+     * (Arcade battle: different from start to end, a resync every few seconds) */
+    if (a == 0x800A9BD0u || a == 0x800A9DC8u) return 1;
+    /* the cameras' place on the flight path (the track preview: by vblanks) */
+    if (a == 0x800C2F20u + 0x5Cu || a == 0x800C2F20u + 0x88u + 0x5Cu) return 1;
+    return 0;
+}
+
 static void ram_checksum_part(void) {
     static uint32_t table[256];
     if (!table[1])
@@ -726,15 +911,7 @@ static void ram_checksum_part(void) {
     const uint32_t end = s_crc_next + part < CHECK_END ? s_crc_next + part : CHECK_END;
     uint32_t crc = s_crc;
     for (uint32_t a = s_crc_next; a < end; a += 4) {
-        if (a == 0x800AC89Cu || a == 0x800A9DB0u || (a >= 0x800DE140u && a < 0x800DE540u))
-            continue;   /* timer readings (the file loads' times, a count or two apart
-                         * on the two PCs), not used by the race */
-        if ((a >= 0x800A7E20u && a < 0x800A7F60u))
-            continue;   /* the CD library's read state (0x8008C39C, 0x8008DC0C): a step
-                         * apart while the disc streams, as the stream's buffers */
-        if ((a >= 0x800D9000u && a < 0x800DB000u) || a == 0x800A6ED8u || a == 0x800A6EDCu)
-            continue;   /* the music stream's buffers: after the state's load they alternate
-                         * one step apart on the two PCs (the disc keeps streaming) */
+        if (check_skips(a)) continue;
         uint32_t w = psx_mod_read_word(a);
         for (int k = 0; k < 4; k++) crc = table[(crc ^ (w >> (8 * k))) & 0xFFu] ^ (crc >> 8);
     }
@@ -754,7 +931,7 @@ static void remote_store(int slot, uint32_t frame, const PSXModPad* pad) {
     s_at[slot][frame % RING] = GetTickCount() + (uint32_t)s_lag;
     if (frame + 1 > s_newest[slot]) s_newest[slot] = frame + 1;
     if (s_role == ROLE_HOST && s_slots > 2) {
-        PadMsg m = { frame, (uint32_t)slot, *pad };
+        PadMsg m = { frame, PAD_TAG(slot), *pad };
         for (int i = 0; i < s_npeers; ++i)
             if (s_peer[i].slot != slot) send_msg(&s_peer[i], MSG_PAD, &m, sizeof m);
     }
@@ -795,6 +972,8 @@ static void rb_check_compare(Peer* p, uint32_t frame) {
     if (s_rbc_mine[i] != p->rbc[i]) {
         fprintf(stdout, "TSR ONLINE: DESYNC with player %d at frame %u (mine %08X, theirs %08X)\n", p->slot + 1, frame, s_rbc_mine[i], p->rbc[i]);
         fflush(stdout);
+        /* (one alone may be a moment: data still on its way from the disc) */
+        if (++p->differs >= 2 && s_role == ROLE_HOST && !s_resync_wanted) s_resync_wanted = 1;
         const uint32_t k = (frame / CHECK_EVERY) & 1u;
         if (!s_rb_dumped && s_rb_keep[k] && s_rb_keep_f[k] == frame) {
             char path[96];
@@ -803,8 +982,9 @@ static void rb_check_compare(Peer* p, uint32_t frame) {
             if (df) { fwrite(s_rb_keep[k], 4, RB_KEEP_WORDS, df); fclose(df); s_rb_dumped = 1; }
             say("the games differ at frame %u: memory written to %s", frame, path);
         }
-    } else if ((frame / CHECK_EVERY) % 10 == 0) {
-        say("frame %u in step with player %d", frame, p->slot + 1);
+    } else {
+        p->differs = 0;
+        if ((frame / CHECK_EVERY) % 10 == 0) say("frame %u in step with player %d", frame, p->slot + 1);
     }
     p->rbc_f[i] = 0;
 }
@@ -812,10 +992,11 @@ static void rb_check_compare(Peer* p, uint32_t frame) {
 static void check_compare(Peer* p) {
     if (!s_check_mine_ok || !p->check_ok || p->check_frame != s_check_frame) return;
     p->check_ok = 0;
-    if (s_check_mine == p->check) return;
+    if (s_check_mine == p->check) { p->differs = 0; return; }
     fprintf(stdout, "TSR ONLINE: DESYNC with player %d at frame %u (mine %08X, theirs %08X)\n",
             p->slot + 1, s_check_frame, s_check_mine, p->check);
     fflush(stdout);
+    if (++p->differs >= 2 && s_role == ROLE_HOST && !s_resync_wanted) s_resync_wanted = 1;
 }
 
 /* one arrived message other than the state; NULL, or why the other PC
@@ -824,12 +1005,15 @@ static const char* handle_message(Peer* p, uint32_t type, const uint8_t* body, u
     if (type == MSG_PAD && len == sizeof(PadMsg)) {
         PadMsg m;
         memcpy(&m, body, sizeof m);
+        if (!tag_ok(m.slot)) return NULL;   /* from before the last start state */
+        m.slot &= 0xFFu;
         if (m.frame >= (s_rb ? s_rb_confirmed : s_frame) && m.frame < s_frame + RING - RB_WINDOW - 2 && !env_on("TSR_ONLINE_NOTCPPADS") &&
             (s_role == ROLE_JOIN || (int)m.slot == p->slot))   /* the host takes each player's from that player */
             remote_store((int)m.slot, m.frame, &m.pad);
-    } else if (type == MSG_CHECK && len == 8) {
-        uint32_t f, c;
-        memcpy(&f, body, 4); memcpy(&c, body + 4, 4);
+    } else if (type == MSG_CHECK && len == 12) {
+        uint32_t f, c, e;
+        memcpy(&f, body, 4); memcpy(&c, body + 4, 4); memcpy(&e, body + 8, 4);
+        if (e != s_epoch) return NULL;
         if (s_rb) {
             p->rbc[(f / CHECK_EVERY) % 8u] = c;
             p->rbc_f[(f / CHECK_EVERY) % 8u] = f;
@@ -838,6 +1022,10 @@ static const char* handle_message(Peer* p, uint32_t type, const uint8_t* body, u
         }
         p->check_frame = f; p->check = c; p->check_ok = 1;
         check_compare(p);
+    } else if (type == MSG_RESYNC && len == 4 && s_role == ROLE_HOST) {
+        uint32_t e;                                   /* a player could not go back: the host's game again */
+        memcpy(&e, body, 4);
+        if (e == s_epoch) s_resync_wanted = 2;
     } else if (type == MSG_HELLO && len == 12) {
         uint32_t h[3];
         memcpy(h, body, sizeof h);
@@ -873,13 +1061,15 @@ static const char* handle_message(Peer* p, uint32_t type, const uint8_t* body, u
          * widest screen still sees everything; the narrower ones draw a
          * little past their sides. The host keeps the largest of all and
          * sends it again at the start. */
-        int32_t theirs, mine;
+        int32_t theirs;
         memcpy(&theirs, body, 4);
-        mine = psx_mod_widescreen_x_margin();
         if (theirs < 0 || theirs > 4096) theirs = 0;
-        if (!env_on("TSR_ONLINE_OWNMARGIN"))   /* test: each PC its own margin, as before */
-            psx_mod_set_widescreen_x_margin(theirs > mine ? theirs : mine);
-        say("widescreen margin %d here, %d there: %d used", (int)mine, (int)theirs, (int)(theirs > mine ? theirs : mine));
+        p->margin = theirs;
+        margin_tick();
+    } else if (type == MSG_RULES && len == 44 && s_role == ROLE_JOIN) {
+        int32_t r[11];
+        memcpy(r, body, sizeof r);
+        rules_take(r);
     } else if (type == MSG_SESSION && len == 8 && s_role == ROLE_JOIN) {
         uint32_t b[2];
         memcpy(b, body, sizeof b);
@@ -899,7 +1089,7 @@ static const char* handle_message(Peer* p, uint32_t type, const uint8_t* body, u
     } else if (type == MSG_DELAY && len == 4) {
         uint32_t d;
         memcpy(&d, body, 4);
-        if (d <= MAX_DELAY) s_delay = (int)d;
+        if (d <= MAX_DELAY) s_delay = s_ping_delay = (int)d;
     }
     return NULL;
 }
@@ -909,7 +1099,10 @@ static int handle_messages(Peer* p) {
     uint32_t type, len;
     uint8_t* body;
     while (message(p, &type, &body, &len)) {
-        if (type == MSG_STATE) return 1;
+        if (type == MSG_STATE) {   /* left for ST_LOAD */
+            if (s_role == ROLE_JOIN && s_state == ST_PLAY) s_state_in = 1;
+            return 1;
+        }
         const char* bad = handle_message(p, type, body, len);
         if (bad) { close_all(1, bad); return 0; }
         message_done(p, len);
@@ -921,15 +1114,20 @@ static void udp_pump(void);
 
 /* everything arrived from every PC; 0 when the session ended */
 static int net_poll(void) {
+    {   /* waiting for another PC is not a stuck program: the runtime's watchdog ends those */
+        extern void starvation_watchdog_heartbeat(void);
+        starvation_watchdog_heartbeat();
+    }
     for (int i = 0; i < s_npeers; ++i) {
         Peer* p = &s_peer[i];
-        const int alive = pump(p);
+        const int alive = flush(p) && pump(p);
         if (!handle_messages(p)) return 0;
         if (!alive) {
             close_all(1, s_role == ROLE_HOST ? "a player left" : "the host left");
             return 0;
         }
     }
+    margin_tick();
     udp_pump();
     return 1;
 }
@@ -1140,6 +1338,8 @@ static uint32_t guest_text(const char* s) {
     psx_mod_write_byte(TEXT_BUFFER + i, 0);
     return TEXT_BUFFER;
 }
+
+uint32_t tsr_guest_text(const char* s) { return guest_text(s); }
 
 /* Draw one more text with the game's drawer, with the arguments of the
  * drawer call being made now (a3 and the four stack words) at x, y. */
@@ -1734,7 +1934,7 @@ static void udp_send_slot(Peer* to, int slot) {
     UdpPads u;
     memset(&u, 0, sizeof u);
     u.magic = UDP_MAGIC;
-    u.slot = (uint32_t)slot;
+    u.slot = PAD_TAG(slot);
     u.newest = newest1 - 1u;
     u.sent_ms = GetTickCount();
     u.echo_ms = to->peer_ms;
@@ -1771,7 +1971,8 @@ static void udp_pump(void) {
         int fl = sizeof from;
         const int n = recvfrom(s_udp, (char*)&u, sizeof u, 0, (struct sockaddr*)&from, &fl);
         if (n == SOCKET_ERROR) return;
-        if (n != (int)sizeof u || u.magic != UDP_MAGIC || u.slot >= MAX_PLAYERS) continue;
+        if (n != (int)sizeof u || u.magic != UDP_MAGIC || !tag_ok(u.slot)) continue;
+        u.slot &= 0xFFu;
         {   /* test: a bad network (TSR_ONLINE_UDPDROP = percent of packets lost) */
             static int s_drop = -1;
             if (s_drop < 0) { const char* v = getenv("TSR_ONLINE_UDPDROP"); s_drop = v && v[0] ? atoi(v) : 0; }
@@ -1859,12 +2060,18 @@ static void stats_tick(void) {
  * then: another PC may be waiting for them, and a lost packet must not leave
  * both waiting); 0 when the session ended */
 static int wait_remote(uint32_t frame) {
-    const DWORD t0 = GetTickCount();
+    DWORD t0 = GetTickCount(), alive_at = t0;
+    size_t coming = 0;
     int resent = 0;
     while (!remote_ready(frame)) {
         if (!net_poll()) return 0;
+        if (s_state_in) return 0;   /* the host sent the game again */
+        if (s_role == ROLE_JOIN && s_npeers && s_peer[0].rx_len > coming) {   /* ... or it is arriving, slowly */
+            coming = s_peer[0].rx_len;
+            if (coming > 65536u) alive_at = GetTickCount();
+        }
         if (remote_ready(frame)) break;
-        if (GetTickCount() - t0 > 10000) {
+        if (GetTickCount() - alive_at > (s_role == ROLE_JOIN && s_slots > 2 ? 15000u : 10000u)) {
             int who = 0;
             for (int s = 0; s < s_slots; ++s) if (s != s_slot && !slot_ready(s, frame)) { who = s + 1; break; }
             char why[64];
@@ -1908,9 +2115,7 @@ static int pad_same(const PSXModPad* a, const PSXModPad* b) {
 static uint32_t rb_crc(void) {
     uint32_t h = 2166136261u;
     for (uint32_t a = 0x80010000u; a < CHECK_END; a += 4) {
-        if (a == 0x800AC89Cu || a == 0x800A9DB0u || (a >= 0x800DE140u && a < 0x800DE540u)) continue;
-        if ((a >= 0x800A7E20u && a < 0x800A7F60u)) continue;
-        if ((a >= 0x800D9000u && a < 0x800DB000u) || a == 0x800A6ED8u || a == 0x800A6EDCu) continue;
+        if (check_skips(a)) continue;
         h = (h ^ psx_mod_read_word(a)) * 16777619u;
     }
     return h;
@@ -1950,6 +2155,7 @@ static uint32_t rb_confirm(void) {
     return 0xFFFFFFFFu;
 }
 
+#define SPLIT_SCREEN_AT 0x800A9D34u   /* byte, nonzero in two-player races */
 static void rb_step(PSXModPad pads[2], PSXModPad mine) {
     if (s_frame == 0 && !psx_modrb_enabled()) {
         psx_modrb_enable(rb_loaded);
@@ -1960,11 +2166,11 @@ static void rb_step(PSXModPad pads[2], PSXModPad mine) {
         s_rb_ahead_avg = 0.0f;
         s_rb_dumped = 0;
         memset(s_rbc_mine_f, 0, sizeof s_rbc_mine_f);
-        for (int i = 0; i < MAX_PEERS; ++i) { memset(s_peer[i].rbc_f, 0, sizeof s_peer[i].rbc_f); s_peer[i].ahead = 0.0f; }
+        for (int i = 0; i < MAX_PEERS; ++i) { memset(s_peer[i].rbc_f, 0, sizeof s_peer[i].rbc_f); s_peer[i].ahead = 0.0f; s_peer[i].differs = 0; }
         s_rbc_sent = 0;
         for (int s = 0; s < MAX_PLAYERS; ++s)
             for (int i = 0; i < s_delay; i++) s_at[s][i % RING] = GetTickCount();
-        say("rollback play, %d players (own buttons %d frame late, window %d frames)", s_slots, RB_LOCAL_DELAY, RB_WINDOW);
+        say("rollback play, %d players (own buttons %d frames late, window %d frames)", s_slots, RB_LOCAL_DELAY, RB_WINDOW);
     }
     const int resim = psx_modrb_resimulating();
     if (!net_poll()) return;
@@ -1973,7 +2179,7 @@ static void rb_step(PSXModPad pads[2], PSXModPad mine) {
         while ((int32_t)(ahead - s_last_sent) > 0) {
             s_last_sent++;
             local_store(s_last_sent, &mine);
-            PadMsg m = { s_last_sent, (uint32_t)s_slot, mine };
+            PadMsg m = { s_last_sent, PAD_TAG(s_slot), mine };
             if (!send_msg_all(MSG_PAD, &m, sizeof m)) { close_all(1, "the connection broke"); return; }
         }
         udp_send();
@@ -1995,13 +2201,29 @@ static void rb_step(PSXModPad pads[2], PSXModPad mine) {
         for (int i = 0; i < s_npeers; ++i) if (s_peer[i].ahead < peer_ahead) peer_ahead = s_peer[i].ahead;
         if (!s_npeers) peer_ahead = s_rb_ahead_avg;
         const float lead = (s_rb_ahead_avg - peer_ahead) * 0.5f;   /* frames */
-        if (lead >= 0.75f && s_frame > 120u) {
-            extern void psx_mod_pacer_shift_ms(double ms);
+        extern void psx_mod_pacer_shift_ms(double ms);
+        if (!psx_mod_read_byte(SPLIT_SCREEN_AT) && s_frame > 120u) {
+            /* Loading and the menus: catch up at once (a still picture hides
+             * it), so a race starts with the PCs together. The sound is made
+             * with the pictures: only what is stored of it may be used up, or
+             * the music slows down. */
+            extern int psx_audio_out_stats(double*, double*, uint64_t*, uint64_t*, double*, int*, int*);
+            double fill = 0.0, target = 0.0, corr;
+            uint64_t under, over;
+            int legacy = 1, rate;
+            const int sound = psx_audio_out_stats(&fill, &target, &under, &over, &corr, &legacy, &rate) && !legacy;
+            const double spare = sound ? fill - target * 0.6 : 16.0;
+            if (lead >= 1.0f && spare > 0.0) {
+                const double ms = lead > 2.0f ? 16.0 : (double)lead * 4.0;
+                psx_mod_pacer_shift_ms(ms < spare ? ms : spare);
+                s_rb_slowed++;
+            }
+        } else if (lead >= 0.75f && s_frame > 120u) {
             psx_mod_pacer_shift_ms(lead > 4.0f ? 2.0 : (double)lead * 0.5);   /* the frame cadence, half a ms per frame of lead */
             s_rb_slowed++;
         }
     }
-    if (!resim && bad != 0xFFFFFFFFu) {
+    if (!resim && bad != 0xFFFFFFFFu && !s_rb_refused) {
         /* frame `bad` was played with a wrong guess: back to the tick that
          * holds the frames below it, at the end of this boundary */
         /* (a tick without a snapshot: from the newest one before it; the
@@ -2013,11 +2235,15 @@ static void rb_step(PSXModPad pads[2], PSXModPad mine) {
             say("rollback refused: frame %u wrong, now %u, tick %u, snapshots %u (failed %u), loads %u (failed %u), held %d",
                 bad, s_frame, psx_modrb_tick(), (unsigned)st.saves, (unsigned)st.save_failures, (unsigned)st.loads,
                 (unsigned)st.load_failures, psx_modrb_can_rewind(bad));
-            close_all(1, "the game could not go back far enough");
-            return;
+            /* not the end: all go on from the host's game, sent again (the
+             * frames until it comes are played on, and then replaced) */
+            s_rb_refused = 1;
+            if (s_role == ROLE_HOST) s_resync_wanted = 2;
+            else send_msg_all(MSG_RESYNC, &s_epoch, 4);
+        } else {
+            s_rb_rollbacks++;
+            if (s_frame - from > s_rb_deepest) s_rb_deepest = s_frame - from;
         }
-        s_rb_rollbacks++;
-        if (s_frame - from > s_rb_deepest) s_rb_deepest = s_frame - from;
     }
     /* this frame's buttons */
     const uint32_t f = s_frame;
@@ -2045,6 +2271,37 @@ static void rb_step(PSXModPad pads[2], PSXModPad mine) {
     s_used_tag[f % RING] = f + 1;
     frame_pads(pads, all);
 
+    {   /* test: TSR_ONLINE_TRACE=FIRST,LAST[,words]: a sum of every 256 bytes of
+         * the RAM at each frame (or the RAM itself), online_trace_pN.bin */
+        static int first = -1, last, whole;
+        static FILE* tf;
+        static uint32_t row[0x80000];
+        if (first < 0) {
+            const char* e = getenv("TSR_ONLINE_TRACE");
+            first = 0;
+            if (e && sscanf(e, "%d,%d,%d", &first, &last, &whole) < 2) last = 0;
+        }
+        if (last && s_epoch <= 1u && (int)f >= first && (int)f <= last) {
+            if (!tf) { char path[64]; snprintf(path, sizeof path, "online_trace_p%d.bin", s_slot + 1); tf = fopen(path, "wb"); }
+            for (uint32_t w = 0; w < 0x80000u; ++w) {
+                const uint32_t v = psx_mod_read_word(0x80000000u + 4u * w);
+                if (whole) row[w] = v;
+                else { if (!(w & 63u)) row[w >> 6] = 2166136261u; row[w >> 6] = (row[w >> 6] ^ v) * 16777619u; }
+            }
+            if (tf) { fwrite(&f, 4, 1, tf); fwrite(row, 4, whole ? 0x80000u : 0x2000u, tf); fflush(tf); }
+        }
+    }
+    if (env_on("TSR_ONLINE_CYC")) {   /* test: the machine's clock at every confirmed frame (the PCs' must be alike) */
+        extern uint64_t psx_cycle_count;
+        extern uint32_t interrupts_get_cycles_since_vblank(void);
+        static uint64_t cyc[64];
+        static uint32_t since[64], replays[64], next;
+        if (!resim && f < next) next = 0;   /* a new session */
+        cyc[f % 64u] = psx_cycle_count; since[f % 64u] = interrupts_get_cycles_since_vblank();
+        replays[f % 64u] = resim ? replays[f % 64u] + 1u : 0u;
+        for (; !resim && next < s_rb_confirmed && next < f; ++next)
+            fprintf(stdout, "CYC %u %u %llu %u %u\n", s_epoch, next, (unsigned long long)cyc[next % 64u], since[next % 64u], replays[next % 64u]);
+    }
     /* the checksum of the game before frame f, sent once every frame below f
      * is confirmed (a replay through f computes it again) */
     if (f && f % CHECK_EVERY == 0) {
@@ -2072,7 +2329,7 @@ static void rb_step(PSXModPad pads[2], PSXModPad mine) {
         const uint32_t next = s_rbc_sent + CHECK_EVERY;
         const uint32_t i = (next / CHECK_EVERY) % 8u;
         if (!resim && s_rbc_mine_f[i] == next && s_rb_confirmed >= next) {
-            uint32_t body[2] = { next, s_rbc_mine[i] };
+            uint32_t body[3] = { next, s_rbc_mine[i], s_epoch };
             send_msg_all(MSG_CHECK, body, sizeof body);
             s_rbc_sent = next;
             for (int k = 0; k < s_npeers; ++k) rb_check_compare(&s_peer[k], next);
@@ -2094,14 +2351,29 @@ static void rb_step(PSXModPad pads[2], PSXModPad mine) {
 static uint32_t rb_test_crc(void) {
     uint32_t h = 2166136261u;
     for (uint32_t a = 0x80010000u; a < CHECK_END; a += 4) {
-        if (a == 0x800AC89Cu || a == 0x800A9DB0u || (a >= 0x800DE140u && a < 0x800DE540u)) continue;
-        if ((a >= 0x800A7E20u && a < 0x800A7F60u)) continue;
-        if ((a >= 0x800D9000u && a < 0x800DB000u) || a == 0x800A6ED8u || a == 0x800A6EDCu) continue;
+        if (check_skips(a)) continue;
         h = (h ^ psx_mod_read_word(a)) * 16777619u;
     }
     return h;
 }
+/* TSR_RB_TEST_GUESS: as online, the frames about to be taken back are played
+ * with other buttons (held as they were before); the first replay, with the
+ * right ones, is the measure, a second replay must equal it. */
+static int s_rbt_guess, s_rbt_pass;
+static unsigned s_rbt_older;   /* rewinds from an older snapshot (none at the tick wanted), as online */
+static int rbt_rewind(uint32_t tick) {
+    const uint32_t from = psx_modrb_snapshot_at_or_before(tick);
+    if (!from) return 0;
+    if (from != tick && ++s_rbt_older <= 12u) { fprintf(stdout, "TSR RB TEST: tick %u from the snapshot of %u\n", tick, from); fflush(stdout); }
+    return psx_modrb_rewind(from);
+}
+static int s_rbt_live;   /* this call's frame is a live one (a rewind asked for counts as a replay already) */
 static void rb_test(unsigned since_race) {
+    extern uint64_t psx_cycle_count;
+    static uint64_t clk[64];
+    static unsigned clk_bad;
+    static int guess = -1;
+    if (guess < 0) guess = env_on("TSR_RB_TEST_GUESS");
     static int n = -1, k;
     static uint32_t crc[64], crc_tick[64];
     static unsigned rewinds, compared, mismatched, refused, live_since;
@@ -2111,6 +2383,7 @@ static void rb_test(unsigned since_race) {
         if (e && e[0]) { n = atoi(e); const char* c = strchr(e, ','); k = c ? atoi(c + 1) : 4; }
     }
     if (!n || (since_race < 700u && !env_on("TSR_RB_TEST_MENU"))) return;
+    s_rbt_live = !psx_modrb_resimulating();
     if (!psx_modrb_enabled()) { extern void tsr_native_scene_on_rollback(void); psx_modrb_enable((void (*)(uint32_t))(void*)tsr_native_scene_on_rollback); return; }
     const uint32_t done = psx_modrb_tick();          /* the RAM now: the end of this tick */
     const uint32_t c = rb_test_crc();
@@ -2119,7 +2392,7 @@ static void rb_test(unsigned since_race) {
     static uint32_t* s_ram[16];
     static uint32_t s_ram_tick[16];
     uint32_t* cur = NULL;
-    if (!psx_modrb_resimulating()) {
+    if (!psx_modrb_resimulating() || s_rbt_pass == 1) {
         uint32_t k = done % 16u;
         if (!s_ram[k]) s_ram[k] = (uint32_t*)malloc(RBT_WORDS * 4u);
         if (s_ram[k]) {
@@ -2129,8 +2402,12 @@ static void rb_test(unsigned since_race) {
     } else if (s_ram[done % 16u] && s_ram_tick[done % 16u] == done) {
         cur = s_ram[done % 16u];
     }
-    if (psx_modrb_resimulating() && crc_tick[done % 64u] == done) {
+    if (psx_modrb_resimulating() && crc_tick[done % 64u] == done && s_rbt_pass != 1) {
         compared++;
+        if (clk[done % 64u] != psx_cycle_count && ++clk_bad <= 6u) {
+            fprintf(stdout, "TSR RB TEST: CLOCK at tick %u: %lld cycles off\n", done, (long long)(psx_cycle_count - clk[done % 64u]));
+            fflush(stdout);
+        }
         if (crc[done % 64u] != c) {
             mismatched++;
             if (mismatched <= 8u) {
@@ -2148,7 +2425,23 @@ static void rb_test(unsigned since_race) {
     }
     crc[done % 64u] = c;
     crc_tick[done % 64u] = done;
-    if (!psx_modrb_resimulating() && ++live_since >= (unsigned)n && done > (uint32_t)k + 2u) {
+    clk[done % 64u] = psx_cycle_count;
+    if (guess) {
+        if (psx_modrb_resimulating()) return;
+        s_rbt_guess = 0;
+        if (s_rbt_pass == 1) {            /* replayed right: the same again */
+            s_rbt_pass = rbt_rewind(done - (uint32_t)k - 1u) ? 2 : 0;
+            if (!s_rbt_pass) refused++;
+            return;
+        }
+        s_rbt_pass = 0;
+        ++live_since;
+        if (live_since >= (unsigned)(n - k)) s_rbt_guess = 1;
+        if (live_since >= (unsigned)n && done > (uint32_t)k + 2u) {
+            live_since = 0;
+            if (rbt_rewind(done - (uint32_t)k)) { rewinds++; s_rbt_pass = 1; } else { refused++; s_rbt_guess = 0; }
+        }
+    } else if (!psx_modrb_resimulating() && ++live_since >= (unsigned)n && done > (uint32_t)k + 2u) {
         live_since = 0;
         if (psx_modrb_rewind(done - (uint32_t)k)) rewinds++; else refused++;
     }
@@ -2167,6 +2460,17 @@ static uint32_t s_xp_flips, s_xp_charsel_seen;   /* (defined with the select bel
 static int s_xp_local;   /* (defined with xp_session) */
 static int s_xp_fake4;   /* test (TSR_XP_FAKE4): this PC alone plays as a four-player session's player 1 */
 #define XP_PADS_ADDR 0x800AA0C4u
+/* the start state (or a resync's) is loaded: what belongs to the frames before
+ * it goes, as after a rollback */
+static void resync_done(void) {
+    if (s_resyncing) s_nlines = 0;
+    s_resyncing = s_rb_refused = s_resync_wanted = s_state_in = 0;
+    s_check_mine_ok = 0;
+    s_crc_next = 0;
+    for (int i = 0; i < MAX_PEERS; ++i) { s_peer[i].differs = 0; s_peer[i].check_ok = 0; }
+}
+
+static void watch_tick(uint16_t buttons);
 static void online_pads(PSXModPad pads[2]) {
 #if defined(_WIN32)
     {   /* test (TSR_AUTORACE): from the main menu into a two-player race by
@@ -2234,7 +2538,10 @@ static void online_pads(PSXModPad pads[2]) {
         static uint32_t s_rec_tick[64];
         if (getenv("TSR_RB_TEST") && psx_modrb_enabled()) {
             const uint32_t t = psx_modrb_tick();
-            if (!psx_modrb_resimulating()) { s_rec[t % 64u][0] = pads[0]; s_rec[t % 64u][1] = pads[1]; s_rec_tick[t % 64u] = t + 1u; }
+            if (s_rbt_live) { s_rec[t % 64u][0] = pads[0]; s_rec[t % 64u][1] = pads[1]; s_rec_tick[t % 64u] = t + 1u;
+                static PSXModPad s_before[2];
+                if (s_rbt_guess) { pads[0] = s_before[0]; pads[1] = s_before[1]; }
+                else { s_before[0] = pads[0]; s_before[1] = pads[1]; } }
             else if (s_rec_tick[t % 64u] == t + 1u) { pads[0] = s_rec[t % 64u][0]; pads[1] = s_rec[t % 64u][1]; }
         }
         if (s_xp_fake4 || s_xp_local) {
@@ -2267,7 +2574,17 @@ static void online_pads(PSXModPad pads[2]) {
             if (psx_mod_read_half(XP_PADS_ADDR + 2u) != p4) psx_mod_write_half(XP_PADS_ADDR + 2u, p4);
         }
     }
+    {   /* the settings page of this PC: its buttons go no further (tsr_settings.c) */
+        extern int tsr_settings_pads(PSXModPad pads[2]);
+        extern int tsr_settings_sound(void);
+        if (!psx_modrb_resimulating()) (void)tsr_settings_pads(pads);
+        if (tsr_settings_sound() && s_state != ST_PLAY) s_menu_move_snd = 1;   /* online the game's sounds are everybody's */
+    }
+    if (!psx_modrb_resimulating()) watch_tick(pads[0].buttons);
+    if (env_on("TSR_TEST_KNOCKOUT") && psx_mod_read_byte(0x800A9D34u) && !psx_mod_read_byte(0x800A97E8u) && !psx_mod_read_byte(0x800A97EAu))
+        psx_mod_write_byte(0x800A97E5u, 2u);   /* test: the race that drops the last of every lap */
     take_request();
+    if (s_state == ST_PLAY) far_words(1);
     if (s_state != ST_PLAY) ui_pads(pads);   /* the online menu may have the buttons */
     {   /* Host and Join press Circle ("2 PLAYERS") for the two-player select;
          * with no controller on port 2 the game greys that line and stays on
@@ -2324,6 +2641,43 @@ static void online_pads(PSXModPad pads[2]) {
             }
         }
     }
+    if (s_state == ST_PLAY && !psx_modrb_resimulating()) {
+        {   /* test (TSR_ONLINE_BREAK=N): this PC's game goes its own way at frame N (once) */
+            static int s_break = -1;
+            if (s_break < 0) { const char* v = getenv("TSR_ONLINE_BREAK"); s_break = v ? atoi(v) : 0; }
+            if (s_break > 0 && s_frame == (uint32_t)s_break) {
+                psx_mod_write_word(0x800AA0C0u + 8u, 0x12345678u);
+                say("test: this game made different at frame %u", s_frame);
+                s_break = 0;
+            }
+        }
+        {   /* test (TSR_ONLINE_RESYNC=N): the host sends its game again every N frames */
+            static int s_every = -1;
+            static uint32_t s_n;
+            if (s_every < 0) { const char* v = getenv("TSR_ONLINE_RESYNC"); s_every = v ? atoi(v) : 0; }
+            if (s_every > 0 && s_role == ROLE_HOST && ++s_n % (uint32_t)s_every == 0u) s_resync_wanted = 2;
+        }
+        /* The games differ (two checks in a row did not match): all go on
+         * from the host's game, sent again -- a moment's pause instead of
+         * different games until the end. Each time the next one waits twice
+         * as long, should something part them for good. */
+        if (s_resync_wanted && s_role == ROLE_HOST && (s_resync_wanted == 2 || GetTickCount() - s_resync_at > s_resync_gap)) {
+            s_resync_wanted = 0;
+            s_resync_at = GetTickCount();
+            if (s_resync_gap < 600000u) s_resync_gap *= 2u;
+            s_resyncing = 1;
+            psx_modrb_disable();
+            say("the games differ: sending the host's game again (frame %u)", s_frame);
+            s_state = ST_SAVE;
+        } else if (s_state_in && s_role == ROLE_JOIN) {
+            s_state_in = 0;
+            s_resyncing = 1;
+            psx_modrb_disable();
+            s_join_loading = 0;
+            say("the host sends its game again (frame %u)", s_frame);
+            s_state = ST_LOAD;
+        }
+    }
     switch (s_state) {
     case ST_WAIT:
         try_connect();
@@ -2349,6 +2703,7 @@ static void online_pads(PSXModPad pads[2]) {
             int d = (int)((rtt_max / 2 + FRAME_MS - 1) / FRAME_MS) + 2 + (s_slots > 2 ? 1 : 0);
             s_delay = d < MIN_DELAY ? MIN_DELAY : d > MAX_DELAY ? MAX_DELAY : d;
         }
+        s_ping_delay = s_delay;
         uint32_t d = (uint32_t)s_delay;
         send_msg_all(MSG_DELAY, &d, 4);
         say("ping %u ms: buttons %u frames late", (unsigned)rtt_max, d);
@@ -2367,28 +2722,64 @@ static void online_pads(PSXModPad pads[2]) {
         if (!psx_mod_state_read(STATE_SLOT, &data, &size) || !send_msg_all(MSG_STATE, data, (uint32_t)size)) {
             free(data); close_all(1, "could not send the state"); return;
         }
+        s_epoch++;   /* the buttons after this state are the new start's */
+        s_send_data = data;
+        s_send_size = size;
+        s_send_start = GetTickCount();
+        s_state = ST_DRAIN;
+        neutral(&pads[1]);
+        return;
+    }
+    case ST_DRAIN: {   /* host: the game goes on while the network takes the state */
+        neutral(&pads[1]);
+        /* what comes meanwhile is only kept (the first who has loaded sends
+         * its first frames already): read when playing starts */
+        for (int i = 0; i < s_npeers; ++i)
+            if (!flush(&s_peer[i]) || !pump(&s_peer[i])) { close_all(1, "a player left"); return; }
+        if (tx_pending()) {
+            if (GetTickCount() - s_send_start > 120000u) close_all(1, "a player does not take the state");
+            return;
+        }
         /* The host loads the state it sent, as the other PCs do: what a
          * state does not hold (the disc's and the sound chip's progress
          * inside their current work) then restarts the same on every PC. */
-        if (!psx_mod_state_load(data, size)) { free(data); close_all(1, "could not reload the state"); return; }
-        free(data);
-        say("state sent (%u bytes)", (unsigned)size);
+        const int loaded = psx_mod_state_load(s_send_data, s_send_size);
+        const unsigned size = (unsigned)s_send_size;
+        free(s_send_data); s_send_data = NULL;
+        if (!loaded) { close_all(1, "could not reload the state"); return; }
+        say("state sent (%u bytes in %u ms)", size, (unsigned)(GetTickCount() - s_send_start));
         s_state = ST_RELOAD;
         return;
     }
     case ST_RELOAD:   /* host: its own load of the state sent */
         if (psx_mod_state_pending()) return;
+        if (!psx_mod_state_ok()) { close_all(1, "could not reload the state"); return; }
         say("state reloaded, playing (buttons %d frames late)", s_delay);
+        resync_done();
         s_state = ST_PLAY;
         s_frame = 0;
         break;   /* the first frame after the load: lockstep frame 0, as on the other PCs */
     case ST_LOAD: {   /* join: wait for the host's start and state, load it */
         if (s_join_loading) {
             if (psx_mod_state_pending()) return;
+            /* A load can be refused (this PC's game still starting): the games
+             * would play on from different states. Again until it is taken. */
+            if (!psx_mod_state_ok()) {
+                const uint32_t now = GetTickCount();
+                if (now - s_join_since > 10000u || !s_join_data) { join_data_free(); close_all(1, "could not load the state"); return; }
+                if (now - s_join_try < 100u) return;
+                s_join_try = now;
+                s_join_tries++;
+                (void)psx_mod_state_load(s_join_data, s_join_size);
+                return;
+            }
+            if (s_join_tries) say("the state was taken at try %d", s_join_tries + 1);
+            join_data_free();
             s_join_loading = 0;
             s_state = ST_PLAY;
             s_frame = 0;
             say("state loaded, playing (buttons %d frames late)", s_delay);
+            resync_done();
             break;   /* the first frame after the load: lockstep frame 0 */
         }
         if (!net_poll()) return;   /* hello, settings, the start, pings, the delay */
@@ -2396,8 +2787,24 @@ static void online_pads(PSXModPad pads[2]) {
         uint32_t type, len;
         uint8_t* body;
         if (!message(h, &type, &body, &len) || type != MSG_STATE) return;
+        {   /* the state brings the host's button pictures: this PC's own are
+             * known first (tsr_buttons.c), at the game's start a moment later */
+            extern int tsr_buttons_known(void);
+            static uint32_t since;
+            if (!tsr_buttons_known()) {
+                if (!since) since = GetTickCount() | 1u;
+                if (GetTickCount() - since < 8000u) return;
+            }
+            since = 0;
+        }
         if (!psx_mod_state_load(body, len)) { close_all(1, "could not load the state"); return; }
+        join_data_free();
+        s_join_data = malloc(len);
+        if (s_join_data) { memcpy(s_join_data, body, len); s_join_size = len; }
+        s_join_since = s_join_try = GetTickCount();
+        s_join_tries = 0;
         s_join_loading = 1;
+        s_epoch++;
         message_done(h, len);
         return;
     }
@@ -2410,7 +2817,11 @@ static void online_pads(PSXModPad pads[2]) {
     /* lockstep: send this player's buttons for frame + delay, play frame
      * with every player's buttons of frame (neutral before the delay) */
     if (s_frame == 0 && !(s_rb && psx_modrb_enabled())) {
-        if (s_rb) s_delay = RB_LOCAL_DELAY;
+        if (s_rb) {
+            const int want = s_ping_delay - 2;
+            s_rb_local = want < 1 ? 1 : want > 4 ? 4 : want;
+            s_delay = s_rb_local;
+        }
         memset(s_have, 0, sizeof s_have);
         memset(s_newest, 0, sizeof s_newest);
         for (int s = 0; s < MAX_PLAYERS; ++s)
@@ -2439,13 +2850,15 @@ static void online_pads(PSXModPad pads[2]) {
             if (w > 21.0) s_work_over21++;
         }
     }
-    udp_pump();
+    /* every frame, not only when waiting: with the buttons on time over UDP
+     * the checks and a player leaving (TCP) would be seen late or never */
+    if (!net_poll()) return;
     adapt_delay();
     const uint32_t ahead = s_frame + (uint32_t)s_send_delay;
     while ((int32_t)(ahead - s_last_sent) > 0) {
         s_last_sent++;
         local_store(s_last_sent, &mine);
-        PadMsg m = { s_last_sent, (uint32_t)s_slot, mine };
+        PadMsg m = { s_last_sent, PAD_TAG(s_slot), mine };
         if (!send_msg_all(MSG_PAD, &m, sizeof m)) { close_all(1, "the connection broke"); return; }
     }
     udp_send();
@@ -2474,22 +2887,22 @@ static void online_pads(PSXModPad pads[2]) {
         frame_pads(pads, all);
     }
 
+    if ((s_frame < 100u || s_frame % CHECK_EVERY == 0) && env_on("TSR_ONLINE_DUMP")) {   /* test: the RAM of the first frames and of each check, to compare */
+        char path[96];
+        snprintf(path, sizeof path, "online_ram_p%d_e%u_%u.bin", s_slot + 1, (unsigned)s_epoch, s_frame);
+        FILE* f = fopen(path, "wb");
+        if (f) {
+            for (uint32_t a = 0x80000000u; a < 0x80200000u; a += 4) {
+                uint32_t w = psx_mod_read_word(a);
+                fwrite(&w, 4, 1, f);
+            }
+            fclose(f);
+        }
+    }
     if (s_frame && s_frame % CHECK_EVERY == 0) {   /* a check starts */
         s_crc = 0xFFFFFFFFu;
         s_crc_next = 0x80010000u;   /* above the BIOS kernel */
         s_crc_frame = s_frame;
-        if (env_on("TSR_ONLINE_DUMP")) {   /* test: the RAM of each check, to compare */
-            char path[96];
-            snprintf(path, sizeof path, "online_ram_p%d_%u.bin", s_slot + 1, s_frame);
-            FILE* f = fopen(path, "wb");
-            if (f) {
-                for (uint32_t a = 0x80000000u; a < 0x80200000u; a += 4) {
-                    uint32_t w = psx_mod_read_word(a);
-                    fwrite(&w, 4, 1, f);
-                }
-                fclose(f);
-            }
-        }
     }
     if (s_crc_next) {
         ram_checksum_part();
@@ -2497,7 +2910,7 @@ static void online_pads(PSXModPad pads[2]) {
             s_check_frame = s_crc_frame;
             s_check_mine = ~s_crc;
             s_check_mine_ok = 1;
-            uint32_t body[2] = { s_crc_frame, s_check_mine };
+            uint32_t body[3] = { s_crc_frame, s_check_mine, s_epoch };
             send_msg_all(MSG_CHECK, body, sizeof body);
             for (int k = 0; k < s_npeers; ++k) check_compare(&s_peer[k]);
             if ((s_crc_frame / CHECK_EVERY) % 10 == 0) say("frame %u in step", s_crc_frame);
@@ -3034,10 +3447,11 @@ void tsr_online_humans_update(void) {
          * same on every PC of a session. */
         static int s_laps = -1, s_aidrive = -1;
         if (s_laps < 0) { const char* e = getenv("TSR_TEST_LAPS"); s_laps = e && e[0] ? atoi(e) : 0; }
-        if (s_aidrive < 0) s_aidrive = env_on("TSR_TEST_AIDRIVE");
+        /* (=2: not player 1's kart) */
+        if (s_aidrive < 0) { const char* e = getenv("TSR_TEST_AIDRIVE"); s_aidrive = e && e[0] ? atoi(e) : 0; }
         if (s_laps > 0 && psx_mod_read_byte(0x800A9E3Au) != (uint8_t)s_laps) psx_mod_write_byte(0x800A9E3Au, (uint8_t)s_laps);
         if (s_aidrive && psx_mod_read_word(0x800AA00Cu) - 18u >= 2u)
-            for (uint32_t k = 0; k < n && k < psx_mod_read_byte(XP_KART_COUNT); ++k) {
+            for (uint32_t k = s_aidrive == 2 ? 1u : 0u; k < n && k < psx_mod_read_byte(XP_KART_COUNT); ++k) {
                 const uint32_t f = XP_KARTS + k * XP_KART_STRIDE + 0x317u;
                 if (!(psx_mod_read_byte(f) & 1u)) psx_mod_write_byte(f, (uint8_t)(psx_mod_read_byte(f) | 1u));
             }
@@ -3099,7 +3513,64 @@ static uint16_t s_xp_area;            /* the camera's current area */
 static int s_xp_cam_ok;
 static uint32_t s_xp_refused;
 
+/* ---- eliminated online: the others' views ---------------------------------
+ *
+ * A kart out of the battle, or of the race that drops the last of every lap,
+ * has 2 in its byte +0x316 (1: it finished); the game then keeps its camera on
+ * it to the end. Its player may go through the views of those still in, with
+ * L1 and R1: the same drawing as players 3-4's (xp_view_pass), on this PC
+ * only. Nothing of the game is written, so the others' games stay the same. */
+#define XP_KART_STATE 0x316u
+#define BTN_L1 0x0400u
+#define BTN_R1 0x0800u
+#define XP_CAM_MODE   0x7Eu           /* camera byte: 0 behind the kart, 10 the finish's; a change jumps there */
+#define WATCH_AFTER   90u             /* the player's own elimination is seen first */
+#define WATCH_NEXT    60u             /* the watched one is out: so long, then the next */
+static int s_watch = -1;              /* the kart watched, -1 this PC's own */
+static uint32_t s_watch_out, s_watch_gone, s_watch_not;
+static uint16_t s_watch_was;
+static int watch_race(void) {         /* a race or battle of two players or more goes on */
+    return psx_mod_read_byte(SPLIT_SCREEN) && psx_mod_read_word(0x800AA00Cu) - 18u >= 2u && !psx_mod_read_byte(0x800A97E8u);
+}
+static int watch_state(int k) { return psx_mod_read_byte(XP_KARTS + (uint32_t)k * XP_KART_STRIDE + XP_KART_STATE); }
+static void watch_step(int dir) {
+    const int n = psx_mod_read_byte(XP_KART_COUNT);
+    int k = s_watch >= 0 ? s_watch : s_slot;
+    for (int i = 0; i < n; ++i) {
+        k = (k + dir + n) % n;
+        if (k == s_slot || watch_state(k) == 2) continue;
+        if (k != s_watch) { s_watch = k; s_xp_cam_ok = 0; s_watch_gone = 0; }
+        return;
+    }
+}
+/* once a frame, with this PC's own buttons (a bit clear: pressed) */
+static void watch_tick(uint16_t buttons) {
+    extern void tsr_settings_prompt(int on, int player);
+    const uint16_t held = (uint16_t)~buttons, pressed = (uint16_t)(held & ~s_watch_was);
+    s_watch_was = held;
+    const int race = s_state == ST_PLAY && watch_race();
+    const int out = race && s_slot >= 0 && s_slot < psx_mod_read_byte(XP_KART_COUNT) && watch_state(s_slot) == 2;
+    if (!out) {
+        /* (rollback: a frame guessed wrong may say so for a moment) */
+        if (!race || ++s_watch_not > 10u) { s_watch = -1; s_watch_out = 0; tsr_settings_prompt(0, 0); }
+        return;
+    }
+    s_watch_not = 0;
+    if (++s_watch_out < WATCH_AFTER) return;
+    if ((pressed & BTN_R1) || (env_on("TSR_TEST_WATCH") && s_watch_out % 100u == 0u)) {   /* test: R1 by itself */
+        watch_step(1);
+        if (env_on("TSR_TEST_WATCH")) { fprintf(stdout, "TSR WATCH: kart %d\n", s_watch); fflush(stdout); }
+    }
+    else if (pressed & BTN_L1) watch_step(-1);
+    else if (s_watch >= 0) {
+        s_watch_gone = watch_state(s_watch) == 2 ? s_watch_gone + 1u : 0u;
+        if (s_watch_gone >= WATCH_NEXT) watch_step(1);
+    }
+    tsr_settings_prompt(1, s_watch < 0 ? 0 : s_watch < s_slots ? s_watch + 1 : -1);
+}
+
 static int xp_view_kart(void) {
+    if (s_watch >= 0) return s_state == ST_PLAY && watch_race() ? s_watch : -1;
     extern int g_tsr_racing;   /* the race bar drawn lately (widescreen plugin) */
     if (s_xp_view == -2) { const char* e = getenv("TSR_XP_VIEW"); s_xp_view = e && e[0] ? atoi(e) : -1; }
     /* a two-player race's level (the front end is level 18-19: its split
@@ -3130,6 +3601,10 @@ static int xp_view_pass(struct CPUState* cpu, void* user) {
     if (!s_xp_cam_ok) {                           /* start from the game's camera there */
         for (uint32_t i = 0; i < XP_CAM_SIZE; ++i) s_xp_cam[i] = psx_mod_read_byte(cam + i);
         s_xp_area = psx_mod_read_half(XP_AREA_TBL + 2u);
+        if (s_watch >= 0) {                       /* at once behind the kart, wherever it is */
+            s_xp_cam[XP_CAM_MODE] = 1;
+            s_xp_area = psx_mod_read_byte(XP_KARTS + k * XP_KART_STRIDE + XP_KART_AREA);
+        }
         s_xp_cam_ok = 1;
     }
     for (uint32_t i = 0; i < XP_CAM_SIZE; ++i) psx_mod_write_byte(cam + i, s_xp_cam[i]);
@@ -3423,9 +3898,30 @@ int tsr_quad_span(uint32_t a, int *lo, int *hi) {
     *lo = s_qv_lo[found]; *hi = s_qv_hi[found];
     return 1;
 }
+/* Online each PC shows its own half of the split screen on the whole screen
+ * (tsr_online_list_hook): the rows above and below the half show too. The
+ * object culls (karts, crates, shadows, smoke, marks) went by the half's own
+ * rows: with the camera tilted, a crate still well on the screen was dropped
+ * as soon as it left them. Their rectangle gets the whole screen's rows about
+ * the view's centre, on every PC and for both views alike (the same game). */
+static void online_open_rows(void) {
+    if (s_view < 0 || !psx_mod_read_byte(SPLIT_SCREEN)) return;
+    int last = 0;
+    for (uint32_t v = 0; v < 2u; ++v) {
+        const uint32_t rect = psx_mod_read_word(VIEW_TABLE + 4u * v);
+        if ((rect >> 24) != 0x80u) return;
+        const int b = (int16_t)psx_mod_read_half(rect + 6u);
+        if (b > last) last = b;
+    }
+    const int half = (last + 1) / 2, cy = (int16_t)psx_mod_read_half(XP_CLIP_CY);
+    if ((int16_t)psx_mod_read_half(XP_CLIP_Y0) > cy - half) psx_mod_write_half(XP_CLIP_Y0, (uint16_t)(int16_t)(cy - half));
+    if ((int16_t)psx_mod_read_half(XP_CLIP_Y1) < cy + half) psx_mod_write_half(XP_CLIP_Y1, (uint16_t)(int16_t)(cy + half));
+}
+
 static void xp_render_hook(struct CPUState* cpu, uint32_t address) {
     (void)address;
-    if (cpu->pc != 0 || !s_quad) return;
+    if (cpu->pc != 0) return;
+    if (!s_quad) { online_open_rows(); return; }
     if (!s_in_quad_pass && s_qv_n < 2) {
         const int cx = (int16_t)psx_mod_read_half(XP_CLIP_CX), m = xp_reveal();
         s_qv_start[s_qv_n] = psx_mod_read_word(0x800A9F4Cu);
@@ -4695,6 +5191,7 @@ static void xp_flip_hook(struct CPUState* cpu, uint32_t address) {
     }
 }
 
+int g_tsr_online_pads;   /* tsr_settings.c: its pads come from here */
 /* The "Online play" feature is on: the buttons, the menu and the view. */
 static int s_active;
 static void online_activate(void) {
@@ -4705,6 +5202,8 @@ static void online_activate(void) {
     fflush(stdout);
 #if defined(_WIN32)
     psx_mod_set_pad_hook(online_pads);
+    g_tsr_online_pads = 1;
+    psx_mod_set_program_hook(far_words_loaded);
 #endif
     psx_mod_add_linked_list_hook(tsr_online_list_hook);
     /* tests: started by the environment */

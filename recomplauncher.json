@@ -1,0 +1,153 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "Toy Story Racer Recompiled",
+  "repo": "IraFunesto/ToyStoryRacerRecomp",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your disc image (.cue with its .bin, or the .bin)",
+      "help": "Any one of the three discs: Europe Es, It, Nl (SLES-03398), USA (SLUS-01214) or Europe Fr, De (SLES-03397).",
+      "formats": [{ "type": "file", "extensions": ["cue", "bin"] }],
+      "check": { "ids": ["SLES-03398", "SLUS-01214", "SLES-03397"] },
+      "dumps": [
+        { "name": "Europe (Es, It, Nl)", "size": 269120544, "crc32": "b3a09f39" },
+        { "name": "USA", "size": 259183344, "crc32": "c155fe5c" },
+        { "name": "Europe (Fr, De)", "size": 266787360, "crc32": "730124ee" }
+      ]
+    }
+  ],
+  "prepare": {
+    "program": ["ToyStoryRacer_Recompiled.exe"],
+    "args": ["--prepare", "--game={input:game}"],
+    "label": "Building the game from your disc",
+    "options": [
+      {
+        "id": "pal60",
+        "label": "European disc: 60 frames a second (PAL 60 Hz)",
+        "note": "The European game at the American speed. Off: the original PAL 50 Hz. The American disc always runs at 60.",
+        "args": ["--pal60"]
+      }
+    ],
+    "done": ["{data}/ready.txt"],
+    "keeps_copy": true
+  },
+  "folders": {
+    "game": [
+      { "path": "{install}/tsr_data", "if": "{install}/tsr_data/disc.psxdisc" },
+      { "path": "{install}/versions/PAL60/tsr_data", "if": "{install}/versions/PAL60/tsr_data/disc.psxdisc" },
+      { "path": "{install}/versions/USA/tsr_data", "if": "{install}/versions/USA/tsr_data/disc.psxdisc" },
+      { "path": "{install}/versions/FrDe/tsr_data", "if": "{install}/versions/FrDe/tsr_data/disc.psxdisc" },
+      { "path": "{install}/versions/PAL60FrDe/tsr_data", "if": "{install}/versions/PAL60FrDe/tsr_data/disc.psxdisc" }
+    ]
+  },
+  "start": {
+    "program": ["ToyStoryRacer_Recompiled.exe"]
+  },
+  "config": [
+    { "id": "main", "format": "toml", "file": [{ "path": "{data}/options.toml" }] }
+  ],
+  "settings": [
+    {
+      "id": "window", "label": "Play Opens", "in": "args",
+      "help": "The game's own launcher has the controls, the mod options and the online sessions.",
+      "choices": [
+        { "label": "The game", "args": ["--no-launcher"] },
+        { "label": "The game's own launcher", "args": ["--launcher"] }
+      ]
+    },
+    {
+      "id": "language", "label": "Language",
+      "help": "Ask: the game's own language choice at the start.",
+      "choices": [
+        { "label": "Ask", "set": { "language": "\"ask\"" } },
+        { "label": "English", "set": { "language": "\"en\"" } },
+        { "label": "Français", "set": { "language": "\"fr\"" } },
+        { "label": "Deutsch", "set": { "language": "\"de\"" } },
+        { "label": "Italiano", "set": { "language": "\"it\"" } },
+        { "label": "Español", "set": { "language": "\"es\"" } },
+        { "label": "Nederlands", "set": { "language": "\"nl\"" } }
+      ],
+      "defaults": { "language": "\"ask\"" }
+    },
+    {
+      "id": "screen", "label": "Screen", "group": "Picture",
+      "choices": [
+        { "label": "Exclusive full screen", "set": { "screen": "2" } },
+        { "label": "Full screen", "set": { "screen": "1" } },
+        { "label": "Window", "set": { "screen": "0" } }
+      ],
+      "defaults": { "screen": "2" }
+    },
+    {
+      "id": "resolution", "label": "Resolution", "group": "Picture",
+      "help": "What the game draws at. Native is the console's own.",
+      "choices": [
+        { "label": "Match display", "set": { "resolution": "\"display\"" } },
+        { "label": "Native", "set": { "resolution": "\"native\"" } },
+        { "label": "720p", "set": { "resolution": "\"720p\"" } },
+        { "label": "1080p", "set": { "resolution": "\"1080p\"" } },
+        { "label": "1440p", "set": { "resolution": "\"1440p\"" } },
+        { "label": "4K", "set": { "resolution": "\"4k\"" } }
+      ],
+      "defaults": { "resolution": "\"display\"" }
+    },
+    {
+      "id": "antialiasing", "label": "Antialiasing", "group": "Picture",
+      "choices": [
+        { "label": "Off", "set": { "antialiasing": "0" } },
+        { "label": "2x", "set": { "antialiasing": "2" } },
+        { "label": "4x", "set": { "antialiasing": "4" } },
+        { "label": "8x", "set": { "antialiasing": "8" } }
+      ],
+      "defaults": { "antialiasing": "0" }
+    },
+    {
+      "id": "aspect", "label": "Aspect Ratio", "group": "Picture",
+      "choices": [
+        { "label": "Fit to window", "set": { "aspect": "\"fit\"" } },
+        { "label": "16:9", "set": { "aspect": "\"16-9\"" } },
+        { "label": "21:9", "set": { "aspect": "\"21-9\"" } },
+        { "label": "32:9", "set": { "aspect": "\"32-9\"" } }
+      ],
+      "defaults": { "aspect": "\"fit\"" }
+    },
+    {
+      "id": "hud_size", "label": "HUD Size", "group": "Picture",
+      "choices": [
+        { "label": "100%", "set": { "hud_size": "\"100\"" } },
+        { "label": "85%", "set": { "hud_size": "\"85\"" } },
+        { "label": "75%", "set": { "hud_size": "\"75\"" } },
+        { "label": "65%", "set": { "hud_size": "\"65\"" } }
+      ],
+      "defaults": { "hud_size": "\"85\"" }
+    },
+    {
+      "id": "player1", "label": "Player 1 Uses", "group": "Controls",
+      "help": "The keys, the buttons and the other players are in the game's own launcher.",
+      "choices": [
+        { "label": "Keyboard", "set": { "player1": "\"keyboard\"" } },
+        { "label": "Controller", "set": { "player1": "\"auto\"" } }
+      ],
+      "defaults": { "player1": "\"keyboard\"" }
+    },
+    {
+      "id": "button_icons", "label": "Button Icons", "group": "Controls",
+      "help": "The buttons the game shows. Automatic: as on player 1's controller.",
+      "choices": [
+        { "label": "Automatic", "set": { "button_icons": "\"auto\"" } },
+        { "label": "PlayStation", "set": { "button_icons": "\"playstation\"" } },
+        { "label": "Xbox", "set": { "button_icons": "\"xbox\"" } },
+        { "label": "Nintendo Switch", "set": { "button_icons": "\"switch\"" } }
+      ],
+      "defaults": { "button_icons": "\"auto\"" }
+    }
+  ],
+  "saves": [
+    "{install}/saves",
+    "{install}/versions/USA/saves",
+    "{install}/versions/FrDe/saves",
+    "{install}/versions/PAL60/saves",
+    "{install}/versions/PAL60FrDe/saves"
+  ]
+}

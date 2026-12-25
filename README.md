@@ -6,6 +6,8 @@
 [![GitHub release](https://img.shields.io/github/v/release/IraFunesto/ToyStoryRacerRecomp)](https://github.com/IraFunesto/ToyStoryRacerRecomp/releases/latest)
 <!-- /retcomm-readme-metrics -->
 
+<a href="https://recomplauncher.com/game/toystoryracerrecomp"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+
 <p align="center">
   <img src="docs/screenshot-ultrawide.png" alt="Toy Story Racer, two players in 32:9" width="900">
 </p>
@@ -102,6 +104,16 @@ title screen in that language (texts and voices), without the language
 choice and the copyright notice; Ask (default on the European programs)
 keeps the game's own choice.
 
+**Settings inside the game** — *OPTIONS* in the main menu has a **SETTINGS**
+page in place of the screen centring: controllers, video, sound and the mod's
+options, in the game's own letters. Most act at once; the page says which
+ones wait for the next start.
+
+**Button icons** (*Display* group) — the game's texts show the buttons of
+your own pad: PlayStation, Xbox or Nintendo Switch, or *Automatic* (as on the
+first player's controller, the default). Only the pictures in video memory
+change, not the game's memory: online every PC keeps its own.
+
 **Widescreen** (fit to window, 16:9, 21:9 or 32:9) — a real wider field of
 view, not a stretched picture; Fit to window first opens in the shape of
 your monitor:
@@ -142,8 +154,8 @@ game.
 race, Select holds it in place; then L1 / R1 move it back and forth along its
 path, L2 / R2 four times as fast. Select again lets it fly on.
 
-**Other options**: CPU overclock (races only; keeps two-player races at full
-rate), near-polygon pool size, frame smoothing, race progress bar position,
+**Other options**: CPU overclock (100% by default: the game holds its full rate
+without it), near-polygon pool size, frame smoothing, race progress bar position,
 VSync on high-refresh monitors.
 
 **Fixes**
@@ -203,13 +215,18 @@ default). Played on one PC, the two-player game keeps its split screen:
   the tracks.
 - The host opens port **27450, TCP and UDP**, on the router, unless both
   players use a VPN such as Radmin VPN.
-- Both PCs need the **same disc version** (e.g. both USA) and the same mod
-  options that change the game (CPU overclock, track detail,
-  polygon pool, music change, widescreen, instant loading, instant memory
-  card, voice language); the connection is refused with the name of the option that
-  differs. Picture options (resolution, aspect, HUD size...) may differ.
+- Both PCs need the **same disc version** (e.g. both USA; a 50 Hz and a 60 Hz
+  game cannot play together). **Every PC keeps its own settings**: aspect,
+  resolution, HUD size, progress bar, sound and controllers. CPU overclock,
+  track detail, music change and the kind of connection follow the host's
+  while the session lasts, then each PC's own are back. Only polygon pool,
+  widescreen on/off, instant loading, instant memory card and voice language
+  must be alike; the connection is refused with the name of the one that differs.
+- **Out of the race?** Eliminated in a battle, or in a race that drops the
+  last of every lap: L1 and R1 go through the views of those still in, with
+  the name of the player on top.
 - **Rollback (experimental)**: *Online: response to your buttons* (Fixes
-  group) = *Immediate (rollback, experimental)* on **both** PCs. Your
+  group) = *Immediate (rollback, experimental)* on the **host**. Your
   buttons act on the next frame; the other player's are guessed until they
   arrive, and when a guess was wrong the game goes back the few frames
   since and replays them, unseen (the other kart may correct its position
@@ -282,6 +299,13 @@ game executable instead of the one on the disc (same path, e.g.
 5. Other discs: in Mods set *Set up another disc* (or a *Version* not set up
    yet) and press Play — the disc setup opens; select the disc and Generate
    & rebuild again.
+
+**With RecompLauncher** — the release carries a `recomplauncher.json`: pick
+your disc there and it builds the game in the background (60 or 50 frames a
+second for a European disc), shows the main settings on the game's page,
+starts the game directly and backs up the saves. *Play Opens* starts the
+game's own launcher instead, for the controls, the mod options and the online
+sessions. After an update it builds the game again from the extracted disc.
 
 The download contains no game data and no Sony BIOS; OpenBIOS (MIT-licensed)
 is used when you do not provide your own.

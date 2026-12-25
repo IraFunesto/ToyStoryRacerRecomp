@@ -509,12 +509,12 @@ label_fr = "Overclocking du CPU"
 label_de = "CPU-Übertaktung"
 label_es = "Overclock de CPU"
 label_nl = "CPU-overklokken"
-description = "Gives the emulated CPU more time per frame, like DuckStation's CPU overclock. The game needs little: 150% keeps two-player races at full rate, and high values only cost host CPU time (above about 300% the game can even run slow). Active only during races (menus run at the normal 100%). Game speed and music are unchanged."
-description_it = "Dà alla CPU emulata più tempo per fotogramma, come l'overclock CPU di DuckStation. Al gioco serve poco: 150% tiene le gare a due giocatori a piena velocità, e valori alti costano solo CPU del PC (oltre circa 300% il gioco può persino rallentare). Attivo solo in gara (i menu restano al 100%). Velocità del gioco e musica non cambiano."
-description_fr = "Donne au CPU émulé plus de temps par image, comme l'overclocking CPU de DuckStation. Le jeu en demande peu : 150% garde les courses à deux joueurs à pleine vitesse, et les valeurs hautes ne coûtent que du CPU du PC (au-delà d'environ 300% le jeu peut même ralentir). Actif seulement en course (menus à 100%). Vitesse du jeu et musique inchangées."
-description_de = "Gibt der emulierten CPU mehr Zeit pro Bild, wie DuckStations CPU-Übertaktung. Das Spiel braucht wenig: 150% hält Rennen zu zweit auf voller Rate, hohe Werte kosten nur PC-CPU-Zeit (ab etwa 300% kann das Spiel sogar langsamer laufen). Nur in Rennen aktiv (Menüs laufen mit 100%). Spieltempo und Musik bleiben gleich."
-description_es = "Da a la CPU emulada más tiempo por fotograma, como el overclock de CPU de DuckStation. El juego necesita poco: 150% mantiene las carreras a dos jugadores a pleno ritmo, y los valores altos solo gastan CPU del PC (por encima de 300% el juego puede incluso ir lento). Solo en carreras (los menús van al 100%). Velocidad y música sin cambios."
-description_nl = "Geeft de geëmuleerde CPU meer tijd per beeld, zoals de CPU-overklok van DuckStation. Het spel heeft weinig nodig: 150% houdt races met twee spelers op volle snelheid, hoge waarden kosten alleen pc-CPU-tijd (boven ongeveer 300% kan het spel zelfs trager lopen). Alleen actief in races (menu's op 100%). Spelsnelheid en muziek blijven gelijk."
+description = "Gives the emulated CPU more time per frame, like DuckStation's CPU overclock. The game runs at full rate at 100%, also with several players; higher values are only a reserve and only cost host CPU time (above about 300% the game can even run slow). Active only during races (menus run at the normal 100%). Game speed and music are unchanged."
+description_it = "Dà alla CPU emulata più tempo per fotogramma, come l'overclock CPU di DuckStation. Il gioco va a piena velocità già al 100%, anche in più giocatori; valori più alti sono solo una riserva e costano solo CPU del PC (oltre circa 300% il gioco può persino rallentare). Attivo solo in gara (i menu restano al 100%). Velocità del gioco e musica non cambiano."
+description_fr = "Donne au CPU émulé plus de temps par image, comme l'overclocking CPU de DuckStation. Le jeu tourne à pleine vitesse à 100%, même à plusieurs ; les valeurs plus hautes ne sont qu'une réserve et ne coûtent que du CPU du PC (au-delà d'environ 300% le jeu peut même ralentir). Actif seulement en course (menus à 100%). Vitesse du jeu et musique inchangées."
+description_de = "Gibt der emulierten CPU mehr Zeit pro Bild, wie DuckStations CPU-Übertaktung. Das Spiel läuft schon mit 100% auf voller Rate, auch zu mehreren; höhere Werte sind nur eine Reserve und kosten nur PC-CPU-Zeit (ab etwa 300% kann das Spiel sogar langsamer laufen). Nur in Rennen aktiv (Menüs laufen mit 100%). Spieltempo und Musik bleiben gleich."
+description_es = "Da a la CPU emulada más tiempo por fotograma, como el overclock de CPU de DuckStation. El juego va a pleno ritmo ya al 100%, también con varios jugadores; los valores más altos son solo una reserva y solo gastan CPU del PC (por encima de 300% el juego puede incluso ir lento). Solo en carreras (los menús van al 100%). Velocidad y música sin cambios."
+description_nl = "Geeft de geëmuleerde CPU meer tijd per beeld, zoals de CPU-overklok van DuckStation. Het spel loopt al op 100% op volle snelheid, ook met meer spelers; hogere waarden zijn alleen een reserve en kosten alleen pc-CPU-tijd (boven ongeveer 300% kan het spel zelfs trager lopen). Alleen actief in races (menu's op 100%). Spelsnelheid en muziek blijven gelijk."
 group = "Display"
 group_it = "Video"
 group_fr = "Affichage"
@@ -522,7 +522,7 @@ group_de = "Anzeige"
 group_es = "Pantalla"
 group_nl = "Beeld"
 type = "choice"
-default = "150"
+default = "100"
 
 [[option.choice]]
 value = "100"
@@ -760,6 +760,51 @@ label_fr = "En bas à droite"
 label_de = "Unten rechts"
 label_es = "Abajo a la derecha"
 label_nl = "Rechtsonder"
+
+[[option]]
+feature = "widescreen"
+id = "button_icons"
+label = "Button icons"
+label_it = "Icone dei tasti"
+label_fr = "Icônes des touches"
+label_de = "Tastensymbole"
+label_es = "Iconos de los botones"
+label_nl = "Knoppictogrammen"
+description = "The pad's buttons as the game shows them. Automatic: as on the first player's controller. The letter follows the button's place on the pad. Online every PC has its own choice."
+description_it = "I tasti del controller mostrati dal gioco. Automatico: come sul controller del primo giocatore. La lettera segue la posizione del tasto sul controller. Online ogni PC ha la sua scelta."
+description_fr = "Les touches de la manette affichées par le jeu. Automatique : comme sur la manette du premier joueur. La lettre suit la place de la touche sur la manette. En ligne, chaque PC a son choix."
+description_de = "Die Tasten des Controllers, wie das Spiel sie zeigt. Automatisch: wie auf dem Controller des ersten Spielers. Der Buchstabe folgt dem Platz der Taste. Online hat jeder PC seine eigene Wahl."
+description_es = "Los botones del mando que muestra el juego. Automático: como en el mando del primer jugador. La letra sigue el lugar del botón en el mando. En línea cada PC tiene su elección."
+description_nl = "De knoppen van de controller zoals het spel ze toont. Automatisch: zoals op de controller van de eerste speler. De letter volgt de plaats van de knop. Online heeft elke pc zijn eigen keuze."
+group = "Display"
+group_it = "Video"
+group_fr = "Affichage"
+group_de = "Anzeige"
+group_es = "Pantalla"
+group_nl = "Beeld"
+type = "choice"
+default = "auto"
+
+[[option.choice]]
+value = "auto"
+label = "Automatic"
+label_it = "Automatico"
+label_fr = "Automatique"
+label_de = "Automatisch"
+label_es = "Automático"
+label_nl = "Automatisch"
+
+[[option.choice]]
+value = "playstation"
+label = "PlayStation"
+
+[[option.choice]]
+value = "xbox"
+label = "Xbox"
+
+[[option.choice]]
+value = "switch"
+label = "Nintendo Switch"
 
 [[option]]
 feature = "widescreen"
@@ -1434,26 +1479,6 @@ address = 0x80010418
 expected = "f6 ff 20 13"
 replace = "f6 ff 19 10"        # beq zero,t9,skip (keep the visibility bitmaps)
 when = { track_detail = "extended" }
-
-# Race progress bar position: "lower" (base line 215 instead of 207, rope at
-# 0x80039E40 and faces at 0x80037F68) is compiled in; "original" restores 207
-# with ori.
-
-[[patch]]
-feature = "widescreen"
-target = "main_exe"
-address = 0x80039E40
-expected = "cf 00 13 24"
-replace = "cf 00 13 34"        # ori s3,zero,207
-when = { minimap_position = "original" }
-
-[[patch]]
-feature = "widescreen"
-target = "main_exe"
-address = 0x80037F68
-expected = "cf 00 09 24"
-replace = "cf 00 09 34"        # ori t1,zero,207
-when = { minimap_position = "original" }
 
 # Track data fix: the European disc (SLES-03398) has 0x3E3E (and a few
 # neighbouring bytes) where the USA release has 0x3F80 / 0x3F10 in ten track
